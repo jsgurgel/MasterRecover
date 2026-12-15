@@ -443,3 +443,22 @@ leitura SMART em disco real exige root/admin e não foi feita.
   metadados e leitura do conteúdo (inclusive comprimido) de cada entrada: 6 900 execuções
   no total da campanha, sem pânico; a mais lenta, 66 ms.
 - Somente leitura: 37/37 imagens com SHA-256 igual antes e depois.
+
+## HFS+ (2026-12-15)
+
+- Cabeçalho do volume validado (assinatura e versão casadas, bloco potência de 2, total de
+  blocos > 0); invólucro HFS só quando o HFS+ embutido é anunciado. Todo bloco passa por
+  `block_off`, que recusa o que está fora do volume.
+- Catálogo: tamanho de nó potência de 2 entre 512 e 32 KiB; só os nós cobertos pelos
+  extents do catálogo são lidos (até 4 milhões). A cadeia de folhas da árvore de extents
+  extras tem proteção contra ciclos; até 100 000 extents extras.
+- Registros achados em sobras precisam de chave coerente (tamanho = 6 + 2 × nome),
+  ID de arquivo/pasta válido, extents dentro do volume e, sem extents extras, extents que
+  cubram o tamanho. Nomes vazios, com `/` ou NUL são descartados; pastas internas (links
+  rígidos) ficam de fora. Até 5 milhões de candidatos; journal varrido até 1 GiB.
+- Confiança dos excluídos: até 65 536 blocos conferidos no bitmap por arquivo.
+- Fuzzing: as 2 imagens HFS+ entram na campanha (7 500 execuções sem pânico no total). A
+  iteração mais lenta (1 s) é uma mutação que liga o journal apontando para a imagem inteira
+  de 256 MiB: custo de ler e varrer a área, não travamento.
+- Ferramenta de teste: sem `mkfs.hfsplus` no sistema, `testdata/make_hfsplus.py` cria o
+  volume vazio e o driver do kernel faz toda a gravação e exclusão.

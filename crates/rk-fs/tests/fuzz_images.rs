@@ -99,6 +99,8 @@ fn mutated_images_never_panic_or_hang() {
         "btrfs_delete.img",
         "btrfshard_zstd.img",
         "btrfshard_lzo.img",
+        "hfsplus_delete.img",
+        "hfsplus_hard.img",
     ] {
         let p = dir.join(name);
         let Ok(data) = std::fs::read(&p) else {

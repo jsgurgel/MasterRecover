@@ -7,6 +7,7 @@
 pub mod btrfs;
 pub mod ext;
 pub mod fat;
+pub mod hfsplus;
 pub mod ntfs;
 pub mod xfs;
 
@@ -26,6 +27,7 @@ pub enum FsKind {
     Ext4,
     Xfs,
     Btrfs,
+    HfsPlus,
     Unknown,
 }
 
@@ -42,6 +44,7 @@ impl FsKind {
             FsKind::Ext4 => "ext4",
             FsKind::Xfs => "XFS",
             FsKind::Btrfs => "Btrfs",
+            FsKind::HfsPlus => "HFS+",
             FsKind::Unknown => "desconhecido",
         }
     }
@@ -71,6 +74,9 @@ pub fn detect(src: &dyn BlockSource) -> FsKind {
     }
     if btrfs::detect(src) {
         return FsKind::Btrfs;
+    }
+    if hfsplus::detect(src) {
+        return FsKind::HfsPlus;
     }
     match ext::detect(src) {
         Some(ext::ExtVersion::Ext2) => FsKind::Ext2,
@@ -110,6 +116,11 @@ pub fn volume_at(b: &[u8]) -> Option<(FsKind, u64)> {
     if b.get(0..4) == Some(&b"XFSB"[..]) {
         return Some((FsKind::Xfs, xfs::volume_len(b)?));
     }
+    if matches!(b.get(1024..1026), Some(b"H+" | b"HX")) {
+        if let Some(len) = hfsplus::volume_len(b) {
+            return Some((FsKind::HfsPlus, len));
+        }
+    }
     if b.get(0x10040..0x10048) == Some(&b"_BHRfS_M"[..]) {
         return Some((FsKind::Btrfs, btrfs::volume_len(b)?));
     }
@@ -137,7 +148,9 @@ pub fn find_volumes(buf: &[u8], base: u64, out: &mut Vec<u64>) {
             return;
         }
         let boot = b.get(510..512) == Some(&[0x55, 0xAA][..]) || b.get(3..11) == Some(&b"NTFS    "[..]);
-        let ext = b.get(1080..1082) == Some(&[0x53, 0xEF][..]) || b.get(0..4) == Some(&b"XFSB"[..]);
+        let ext = b.get(1080..1082) == Some(&[0x53, 0xEF][..])
+            || b.get(0..4) == Some(&b"XFSB"[..])
+            || matches!(b.get(1024..1026), Some(b"H+" | b"HX"));
         if (boot || ext) && volume_at(b).is_some() {
             out.push(base.saturating_add(i as u64));
         }
@@ -225,6 +238,7 @@ pub fn scan(src: &dyn BlockSource) -> (FsKind, Option<ScanResult>) {
         FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => ext::scan(src),
         FsKind::Xfs => xfs::scan(src),
         FsKind::Btrfs => btrfs::scan(src),
+        FsKind::HfsPlus => hfsplus::scan(src),
         _ => None,
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {

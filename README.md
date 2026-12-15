@@ -24,6 +24,7 @@ cargo test --workspace
 ./testdata/gen_fs3.sh              # XFS e Btrfs com exclusões feitas pelo kernel (udisks, sem root)
 ./testdata/measure_xfs_hard.sh     # XFS v5 e v4: pasta com 600 arquivos e arquivo com 300 extents
 ./testdata/measure_btrfs_hard.sh   # Btrfs sem compressão e com zlib/lzo/zstd, subvolume e pasta grande
+./testdata/measure_hfsplus.sh      # HFS+: 600 arquivos e arquivo com extents extras (volume de make_hfsplus.py)
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -51,7 +52,7 @@ rk info <disco-ou-imagem>                     # tamanho, setor, modelo, tipo de 
 rk hexdump <fonte> -o 0x1BE -l 64             # bytes em hexadecimal (máx. 16 MiB)
 rk hash <fonte>                               # SHA-256 da fonte inteira
 rk partitions <fonte>                         # tabela MBR/GPT
-rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT, exFAT, ext, XFS, Btrfs)
+rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT, exFAT, ext, XFS, Btrfs, HFS+)
 rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
@@ -191,10 +192,23 @@ com exclusões feitas pelo kernel: 11/11 no corpus padrão e, sem compressão e 
 zstd, 321/321 excluídos (pasta com 600 arquivos, subvolume e arquivo de 200 partes) e
 320/320 vivos, todos com hash idêntico. RAID0/10/5/6 com vários discos não é lido (aviso).
 
+## HFS+
+
+Lê HFS+ e HFSX (também dentro de um invólucro HFS): catálogo completo e arquivos com mais
+de 8 trechos (árvore de extents extras). Os excluídos vêm de cópias de registros do
+catálogo que sobram nos nós (o driver desloca os registros ao remover e não apaga o fim),
+dos nós livres e, nos volumes do macOS, da área do journal, que guarda cópias de nós de
+antes da exclusão. Medido com um volume gravado e excluído pelo driver do Linux (sem journal):
+vivos 302/302 com hash idêntico, inclusive o arquivo fragmentado. Dos excluídos, só 42/300
+voltam inteiros pelos metadados, porque as cópias que sobram são de antes de o arquivo
+receber dados. Os demais aparecem com o nome e ficam para a varredura por assinatura. O
+caminho do journal tem teste sintético; **falta medir com um disco real do macOS**.
+Arquivos com a compressão do HFS+ (decmpfs) aparecem sem conteúdo.
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de
-volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, superbloco primário do ext2/3/4, do XFS e do Btrfs.
+volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, superbloco primário do ext2/3/4, do XFS, do Btrfs e do HFS+.
 Cada volume achado fora dos volumes já reconhecidos é analisado como uma partição comum e
 aparece como "Partição perdida (início em N MiB)". Ficam de fora as cópias de segurança do
 boot (no fim do NTFS e no setor 6 do FAT32) e volumes dentro de outros, como uma imagem de
@@ -206,7 +220,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-block`: `BlockSource` (trait sem escrita), `FileSource` (imagens e discos, Linux e Windows), `CachedSource` (LRU) e enumeração de discos.
 - `crates/rk-core`: modelo de resultados, janela de partição, leitura de conteúdo e exportação segura.
 - `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
-- `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS e Btrfs.
+- `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs e HFS+.
 - `crates/rk-carve`: carving com validação estrutural.
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.

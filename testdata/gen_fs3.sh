@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fase 3: imagens XFS e Btrfs com arquivos EXCLUÍDOS pelo driver do kernel, montando via
+# Fase 3: imagens XFS, Btrfs e HFS+ com arquivos EXCLUÍDOS pelo driver do kernel, montando via
 # udisks (sem sudo; precisa de uma sessão de desktop com polkit). Mesmo corpus e mesma
 # lista de excluídos de gen_deleted.sh, para medir com measure_recovery.sh.
 set -euo pipefail
@@ -21,6 +21,10 @@ make_one() {
       printf '/dev/null\n0 0\nd--755 %s %s\n$\n' "$(id -u)" "$(id -g)" > "$proto"
       mkfs.xfs -q -f -L RKXFS -p "$proto" "$img"
       rm -f "$proto"
+      ;;
+    hfsplus)
+      # Sem mkfs.hfsplus no sistema: volume vazio gerado por make_hfsplus.py.
+      python3 make_hfsplus.py "$img" 64 RKHFS
       ;;
     btrfs)
       truncate -s 256M "$img"
@@ -46,4 +50,4 @@ make_one() {
   echo "ok $img"
 }
 
-for fs in xfs btrfs; do make_one "$fs"; done
+for fs in ${FS3:-xfs btrfs hfsplus}; do make_one "$fs"; done

@@ -289,6 +289,21 @@ const TABLE: &[(&str, &str, &str)] = &[
         "{0} Btrfs file(s) with unknown compression: no content",
         "{0} archivo(s) de Btrfs con compresión desconocida: sin contenido",
     ),
+    (
+        "catálogo do HFS+ com tamanho de nó inválido",
+        "HFS+ catalog with an invalid node size",
+        "catálogo de HFS+ con tamaño de nodo no válido",
+    ),
+    (
+        "journal do HFS+ ilegível: excluídos só pelas sobras do catálogo",
+        "unreadable HFS+ journal: deleted files only from catalog leftovers",
+        "diario de HFS+ ilegible: eliminados solo por los restos del catálogo",
+    ),
+    (
+        "{} arquivo(s) com compressão do HFS+ (decmpfs): sem conteúdo nesta versão",
+        "{0} file(s) with HFS+ compression (decmpfs): no content in this version",
+        "{0} archivo(s) con compresión de HFS+ (decmpfs): sin contenido en esta versión",
+    ),
     ("bitmap de alocação do exFAT ilegível", "unreadable exFAT allocation bitmap", "bitmap de asignación de exFAT ilegible"),
     (
         "diretório exFAT no cluster {} com cadeia inválida",
