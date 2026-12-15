@@ -72,6 +72,52 @@ pub struct Session {
     pub fingerprint: String,
     pub volumes: Vec<VolumeScan>,
     pub carve: Option<CarveState>,
+    /// Início do volume criptografado (LUKS) desbloqueado na fonte; a sessão vale para
+    /// os dados decifrados dele. A senha nunca é gravada.
+    #[serde(default)]
+    pub unlocked: Option<u64>,
+}
+
+/// Volume criptografado achado na fonte (disco inteiro ou partição).
+#[derive(Debug, Clone)]
+pub struct Encrypted {
+    pub start: u64,
+    pub len: u64,
+    pub kind: rk_crypt::Kind,
+    pub label: String,
+}
+
+/// Volumes LUKS da fonte: ela inteira, ou as partições da tabela.
+pub fn encrypted_volumes(src: &Arc<dyn BlockSource>) -> Vec<Encrypted> {
+    if let Some(kind) = rk_crypt::detect(src.as_ref()) {
+        return vec![Encrypted { start: 0, len: src.len_bytes(), kind, label: "Volume inteiro".into() }];
+    }
+    let mut v = Vec::new();
+    for p in &rk_part::read_table(src.as_ref()).partitions {
+        let Some(sub) = SubSource::new(Arc::clone(src), p.start, p.len) else { continue };
+        if let Some(kind) = rk_crypt::detect(&sub) {
+            v.push(Encrypted { start: p.start, len: p.len, kind, label: format!("Partição {}", p.number) });
+        }
+    }
+    v
+}
+
+/// Desbloqueia com a senha um volume LUKS da fonte (o de início `at`, ou o primeiro que
+/// a senha abrir) e devolve a fonte decifrada e o início do volume.
+pub fn unlock_source(src: &Arc<dyn BlockSource>, key: &[u8], at: Option<u64>) -> Result<(Arc<dyn BlockSource>, u64), String> {
+    let vols = encrypted_volumes(src);
+    if vols.is_empty() {
+        return Err("nenhum volume criptografado (LUKS) nesta fonte".into());
+    }
+    let mut last = String::new();
+    for v in vols.iter().filter(|v| at.is_none_or(|a| a == v.start)) {
+        let Some(sub) = SubSource::new(Arc::clone(src), v.start, v.len) else { continue };
+        match rk_crypt::unlock(Arc::new(sub), key) {
+            Ok(l) => return Ok((Arc::new(l), v.start)),
+            Err(e) => last = format!("{} ({}): {e}", v.label, v.kind.label()),
+        }
+    }
+    Err(if last.is_empty() { "volume criptografado não encontrado".into() } else { last })
 }
 
 pub fn fingerprint(src: &dyn BlockSource) -> String {
@@ -337,7 +383,25 @@ impl Engine {
             return err("no modo administrador só discos podem ser abertos; abra imagens sem elevação");
         }
         let health = fsrc.health();
-        let src: Arc<dyn BlockSource> = Arc::new(fsrc);
+        let mut src: Arc<dyn BlockSource> = Arc::new(fsrc);
+        // Volume criptografado: com a senha, tudo daqui em diante lê os dados decifrados.
+        let key = req.get("key").and_then(Value::as_str).map(|k| zeroize::Zeroizing::new(k.as_bytes().to_vec()));
+        let mut unlocked = None;
+        let mut encrypted = Vec::new();
+        match key {
+            Some(k) => {
+                let at = req.get("unlock_at").and_then(Value::as_u64);
+                match unlock_source(&src, &k, at) {
+                    Ok((s, start)) => {
+                        src = s;
+                        unlocked = Some(start);
+                    }
+                    Err(e) => return err(format!("não foi possível desbloquear: {e}")),
+                }
+            }
+            None => encrypted = encrypted_volumes(&src),
+        }
+        let info = if unlocked.is_some() { src.info() } else { info };
         let table = rk_part::read_table(src.as_ref());
         let mut volumes = Vec::new();
         if table.partitions.is_empty() {
@@ -365,8 +429,11 @@ impl Engine {
             fingerprint: fingerprint(src.as_ref()),
             volumes,
             carve: None,
+            unlocked,
         };
         let resp = json!({
+            "unlocked": unlocked,
+            "encrypted": encrypted.iter().map(|e| json!({ "start": e.start, "size": e.len, "kind": e.kind.label(), "label": e.label })).collect::<Vec<_>>(),
             "ok": true,
             "source": { "path": info.path, "size": info.len_bytes, "kind": format!("{:?}", info.kind),
                         "rotational": info.rotational, "model": info.model },
@@ -733,7 +800,15 @@ impl Engine {
             return err("versão de sessão não suportada");
         }
         // Reabre a mesma fonte e confere a identidade antes de confiar nos offsets.
-        let opened = self.open(&json!({ "path": s.source_path }));
+        let req_open = match (s.unlocked, req.get("key").and_then(Value::as_str)) {
+            (Some(at), Some(k)) => json!({ "path": s.source_path, "key": k, "unlock_at": at }),
+            (Some(_), None) => {
+                return json!({ "ok": false, "code": "needs_key",
+                               "error": "esta sessão é de um volume criptografado: informe a senha" });
+            }
+            (None, _) => json!({ "path": s.source_path }),
+        };
+        let opened = self.open(&req_open);
         if opened.get("ok") != Some(&json!(true)) {
             return opened;
         }

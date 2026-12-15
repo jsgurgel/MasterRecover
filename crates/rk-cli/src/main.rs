@@ -19,8 +19,48 @@ const HEXDUMP_MAX: u64 = 16 * 1024 * 1024;
 #[derive(Parser)]
 #[command(name = "rk", version, about = "MasterRecover — ferramentas de leitura de disco (somente leitura)")]
 struct Cli {
+    /// Senha de volume criptografado (LUKS1/LUKS2): arquivo com a senha, usado byte a
+    /// byte como no cryptsetup; `-` lê uma linha da entrada padrão. Abre o volume (disco
+    /// inteiro ou partição) que a senha desbloquear; a análise passa a ser dos dados
+    /// decifrados. `image` e `info` sempre usam a mídia como está (cifrada).
+    #[arg(long, global = true)]
+    key_file: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// Lê a senha de `--key-file`.
+fn read_key(p: &std::path::Path) -> Result<zeroize::Zeroizing<Vec<u8>>, Box<dyn std::error::Error>> {
+    if p.as_os_str() == "-" {
+        let mut line = zeroize::Zeroizing::new(String::new());
+        std::io::stdin().read_line(&mut line)?;
+        let k = line.trim_end_matches(['\n', '\r']);
+        return Ok(zeroize::Zeroizing::new(k.as_bytes().to_vec()));
+    }
+    let m = std::fs::metadata(p)?;
+    if !m.is_file() || m.len() > 8192 {
+        return Err("arquivo de senha inválido (máx. 8 KiB)".into());
+    }
+    Ok(zeroize::Zeroizing::new(std::fs::read(p)?))
+}
+
+/// Abre a fonte; com senha, devolve o volume criptografado já decifrado. Sem senha,
+/// avisa se houver volume criptografado.
+fn open_source(path: &std::path::Path, key: Option<&[u8]>) -> Result<Arc<dyn BlockSource>, Box<dyn std::error::Error>> {
+    let src: Arc<dyn BlockSource> = Arc::new(AnySource::open(path)?);
+    match key {
+        Some(k) => {
+            let (s, start) = rk_engine::unlock_source(&src, k, None)?;
+            eprintln!("volume criptografado desbloqueado (início em {start})");
+            Ok(s)
+        }
+        None => {
+            for e in rk_engine::encrypted_volumes(&src) {
+                eprintln!("aviso: {} é {} (criptografado): use --key-file para abrir", e.label, e.kind.label());
+            }
+            Ok(src)
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -130,6 +170,8 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let key = cli.key_file.as_deref().map(read_key).transpose()?;
+    let key = key.as_ref().map(|k| k.as_slice());
     match cli.cmd {
         Cmd::ListDisks { all } => {
             let disks: Vec<_> = list_disks()?.into_iter().filter(|d| all || !d.path.starts_with("/dev/loop")).collect();
@@ -205,13 +247,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if length > HEXDUMP_MAX {
                 return Err(format!("length máximo é {HEXDUMP_MAX} bytes").into());
             }
-            let src = AnySource::open(&source)?;
+            let src = open_source(&source, key)?;
             let mut buf = vec![0u8; usize::try_from(length)?];
             let n = src.read_at(offset, &mut buf)?;
             print!("{}", hexdump(offset, buf.get(..n).unwrap_or_default()));
         }
         Cmd::Hash { source } => {
-            let src = AnySource::open(&source)?;
+            let src = open_source(&source, key)?;
             let mut h = Sha256::new();
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             let mut off = 0u64;
@@ -231,8 +273,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{hex}  {}", src.info().path);
         }
         Cmd::Partitions { source } => {
-            let src = AnySource::open(&source)?;
-            let t = rk_part::read_table(&src);
+            let src = open_source(&source, key)?;
+            let t = rk_part::read_table(src.as_ref());
             println!("Esquema: {:?}  (setor {} bytes)", t.scheme, t.sector_size);
             for p in &t.partitions {
                 println!(
@@ -250,7 +292,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Scan { source, partition, deleted } => {
-            let src: Arc<dyn BlockSource> = Arc::new(AnySource::open(&source)?);
+            let src = open_source(&source, key)?;
             for vol in volumes(&src, partition)? {
                 let (kind, res) = rk_fs::scan(&vol.src);
                 println!("== {}: {} ==", vol.label, kind.label());
@@ -279,10 +321,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Carve { source, out } => {
-            let fsrc = AnySource::open(&source)?;
+            let fsrc = open_source(&source, key)?;
             let info = fsrc.info();
             let mut last = 0u64;
-            let res = rk_carve::carve(&fsrc, &rk_carve::CarveOptions::default(), |done, total| {
+            let res = rk_carve::carve(fsrc.as_ref(), &rk_carve::CarveOptions::default(), |done, total| {
                 let pct = if total == 0 { 100 } else { done.saturating_mul(100) / total };
                 if pct >= last.saturating_add(10) || done == total {
                     eprint!("\r  carving: {pct}%   ");
@@ -302,14 +344,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(out) = out {
                 let out = std::fs::canonicalize(&out)?;
                 let ids: Vec<usize> = files.iter().map(|e| e.id).collect();
-                let rep = rk_core::export::export(&fsrc, &info, &res, &ids, &out)?;
+                let rep = rk_core::export::export(fsrc.as_ref(), &info, &res, &ids, &out)?;
                 println!("Recuperados: {}; falhas: {}; destino: {}", rep.exported.len(), rep.failed.len(), out.display());
                 for (id, err) in &rep.failed {
                     println!("falha {}: {err}", res.path_of(*id).join("/"));
                 }
             }
         }
-        Cmd::Deep { source, out } => deep(&source, out.as_deref())?,
+        Cmd::Deep { source, out } => deep(&source, out.as_deref(), key)?,
         Cmd::Image { source, out, name } => {
             let src = AnySource::open(&source)?;
             let info = src.info();
@@ -336,9 +378,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Recover { source, out, partition, deleted } => {
             let out = std::fs::canonicalize(&out)?;
-            let fsrc = AnySource::open(&source)?;
-            let info = fsrc.info();
-            let src: Arc<dyn BlockSource> = Arc::new(fsrc);
+            let src = open_source(&source, key)?;
+            let info = src.info();
             let (mut ok, mut fail) = (0usize, 0usize);
             for vol in volumes(&src, partition)? {
                 let (_, res) = rk_fs::scan(&vol.src);
@@ -417,7 +458,7 @@ fn hexdump(base: u64, data: &[u8]) -> String {
 }
 
 /// `rk deep`: usa o mesmo motor do app.
-fn deep(source: &std::path::Path, out: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::Error>> {
+fn deep(source: &std::path::Path, out: Option<&std::path::Path>, key: Option<&[u8]>) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
     let engine = rk_engine::Engine::new(None);
     let check = |v: Value| -> Result<Value, Box<dyn std::error::Error>> {
@@ -427,7 +468,20 @@ fn deep(source: &std::path::Path, out: Option<&std::path::Path>) -> Result<(), B
             Err(v.get("error").and_then(Value::as_str).unwrap_or("erro").to_string().into())
         }
     };
-    check(engine.handle(&json!({ "cmd": "open", "path": source.to_string_lossy() })))?;
+    let req = match key {
+        // A interface manda a senha como texto; aqui também.
+        Some(k) => json!({ "cmd": "open", "path": source.to_string_lossy(),
+            "key": std::str::from_utf8(k).map_err(|_| "a senha precisa ser texto UTF-8 em `deep`")? }),
+        None => json!({ "cmd": "open", "path": source.to_string_lossy() }),
+    };
+    let opened = check(engine.handle(&req))?;
+    for e in opened.get("encrypted").and_then(Value::as_array).into_iter().flatten() {
+        eprintln!(
+            "aviso: {} é {} (criptografado): use --key-file para abrir",
+            field(e, "label").as_str().unwrap_or(""),
+            field(e, "kind").as_str().unwrap_or("")
+        );
+    }
     let last = std::sync::Mutex::new(0u64);
     rk_engine::run_scan(&engine, true, &|ev: Value| {
         if let (Some(d), Some(t)) = (ev.get("done").and_then(Value::as_u64), ev.get("total").and_then(Value::as_u64)) {

@@ -483,3 +483,28 @@ leitura SMART em disco real exige root/admin e não foi feita.
   danificado e toda tentativa ia até o fim).
 - Regressão de carving: 12/12, 18/18 (carve2) e 9/9 (texto), sem extras; imagens intactas
   (check_readonly).
+
+## LUKS (2026-12-15)
+
+- Cabeçalho hostil: LUKS2 só é aceito com checksum SHA-256 correto (primário ou uma das
+  cópias secundárias nos offsets padrão, com o campo de posição conferido); JSON lido sem
+  indexação que entre em pânico (`field`), números como texto ou inteiros. Áreas de
+  keyslot e segmento conferidas contra o fim do volume; requisitos obrigatórios
+  (reencriptação em andamento) recusados.
+- Custo da tentativa de senha limitado contra cabeçalhos feitos para travar ou esgotar a
+  memória: PBKDF2 até 50 milhões de iterações; Argon2 até 4 GiB, tempo 1000, 64 threads;
+  até 65 536 listras do AF, chave de até 512 bits, 32 keyslots.
+- Segredos: senha e chaves derivadas em `Zeroizing` (apagadas ao sair de escopo); a chave
+  mestra só vive dentro da cifra AES (crate `aes` com `zeroize`). A senha nunca vai para a
+  sessão salva (teste `luks_session.rs` confere o arquivo), nem para logs; na CLI vem de
+  arquivo (`--key-file`) ou da entrada padrão, nunca da linha de comando (que outros
+  usuários veem em `ps`).
+- Somente leitura: a fonte decifrada é outra `BlockSource` (sem escrita) por cima da
+  original; `measure_luks.sh` confere o SHA-256 das imagens antes e depois e que a senha
+  errada é recusada.
+- Testes: vetor IEEE 1619 do XTS; seis volumes do cryptsetup decifrados idênticos ao
+  original; fuzzing do cabeçalho (`luks_images.rs`: LUKS1 com bytes trocados e LUKS2 com o
+  JSON mexido e o checksum refeito, para chegar ao interpretador): 400 execuções sem
+  pânico, a mais lenta 0,17 s.
+- Dependências novas (RustCrypto: `aes`, `pbkdf2`, `hmac`, `sha1`, `argon2`, `zeroize`):
+  licenças MIT/Apache-2.0; `cargo deny` sem alertas.

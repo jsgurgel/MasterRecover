@@ -65,6 +65,7 @@ h2 { font-size: 15px; margin: 22px 0 10px; }
 .toolbar { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .toolbar .check { margin: 0; }
 #search { flex: 1; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+input.password { width: 100%; box-sizing: border-box; padding: 8px 10px; margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 select { padding: 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
 .table-head, .r { display: grid; grid-template-columns: 34px 1fr 90px 140px 150px; align-items: center; padding: 0 10px; }
 .table-head { font-weight: 600; color: var(--muted); height: 32px; border-bottom: 1px solid var(--line); }

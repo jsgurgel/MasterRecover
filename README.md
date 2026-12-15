@@ -26,6 +26,8 @@ cargo test --workspace
 ./testdata/measure_xfs_hard.sh     # XFS v5 e v4: pasta com 600 arquivos e arquivo com 300 extents
 ./testdata/measure_btrfs_hard.sh   # Btrfs sem compressão e com zlib/lzo/zstd, subvolume e pasta grande
 ./testdata/measure_hfsplus.sh      # HFS+: 600 arquivos e arquivo com extents extras (volume de make_hfsplus.py)
+./testdata/gen_luks.sh             # LUKS1/LUKS2 com excluídos (cryptsetup em modo offline, sem root)
+./testdata/measure_luks.sh         # excluídos de dentro dos volumes LUKS, com a senha
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -58,6 +60,7 @@ rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
 rk image <fonte> --out <pasta> [--name N]     # copia para N.img + N.map (setores ruins tolerados; retoma)
+rk scan <fonte> --key-file <arquivo>          # volume LUKS: analisa os dados decifrados (`-` lê a senha da entrada)
 ```
 
 Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
@@ -217,6 +220,26 @@ receber dados. Os demais aparecem com o nome e ficam para a varredura por assina
 caminho do journal tem teste sintético; **falta medir com um disco real do macOS**.
 Arquivos com a compressão do HFS+ (decmpfs) aparecem sem conteúdo.
 
+## Volumes criptografados (LUKS)
+
+Volumes **LUKS1 e LUKS2** (o padrão do Linux) abrem com a senha do usuário, direto da
+imagem ou do disco: o app interpreta o cabeçalho, deriva a chave (PBKDF2 ou Argon2i/id),
+confere a chave mestra e decifra os setores na leitura (AES-XTS e AES-CBC-ESSIV, chaves de
+128 e 256 bits, setores de 512 a 4096). Não usa o dm-crypt do sistema, então funciona
+igual no Windows e no Linux, sem privilégio extra. O volume pode ocupar o disco inteiro ou
+uma partição. Ao abrir uma fonte com volume LUKS, a interface pede a senha; depois, tudo
+(sistemas de arquivos, excluídos, varredura por assinatura, recuperação) trabalha sobre os
+dados decifrados. A senha não é gravada em lugar nenhum, nem na sessão salva (ao continuar
+uma sessão, ela é pedida de novo); as chaves derivadas dela são apagadas da memória depois do uso.
+
+Medido com volumes criados pelo cryptsetup (`gen_luks.sh`: LUKS2 com PBKDF2 e com Argon2id e
+setor de 4096, LUKS2 AES-128, LUKS1 XTS e LUKS1 CBC-ESSIV, e um disco GPT com o LUKS na
+partição 1): os dados decifrados são idênticos byte a byte à imagem original, e os
+excluídos voltam 11/11 em cada um (ext4, Btrfs, NTFS, exFAT e FAT32 dentro do LUKS).
+Ficam de fora: reencriptação em andamento, cifras que não sejam AES, tokens (TPM/FIDO2) e
+LVM dentro do LUKS. **BitLocker** e as **Volume Shadow Copies** do Windows ainda não são
+lidos.
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de
@@ -234,6 +257,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
 - `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs e HFS+.
 - `crates/rk-carve`: carving com validação estrutural.
+- `crates/rk-crypt`: volumes LUKS1/LUKS2 abertos com a senha (decifra na leitura).
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
 - `.github/workflows/ci.yml`: clippy com lints de segurança, testes em Linux e Windows, checagem de imagens, cargo-deny e cargo-audit.

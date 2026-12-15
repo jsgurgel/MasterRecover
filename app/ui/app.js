@@ -57,7 +57,11 @@ function modal(title, body) {
 async function call(req) {
   let r;
   try { r = await invoke("helper_call", { req }); } catch (e) { throw new Error(tm(e && e.message ? e.message : e)); }
-  if (!r || r.ok === false) throw new Error((r && r.error) || t("erro desconhecido"));
+  if (!r || r.ok === false) {
+    const e = new Error((r && r.error) || t("erro desconhecido"));
+    e.code = (r && r.code) || "";
+    throw e;
+  }
   return r;
 }
 
@@ -135,12 +139,61 @@ async function openSource(path, needElevation) {
         r = await call({ cmd: "open", path });
       } else throw e;
     }
+    r = await unlockIfEncrypted(r, path);
     S.deep = $("opt-deep").checked;
     showScanScreen(r);
     await call({ cmd: "scan", deep: S.deep });
   } catch (e) {
     step1Error(e.message);
   }
+}
+
+/** Volume criptografado (LUKS): pede a senha e reabre já decifrado. Sem senha, segue
+ *  com os dados cifrados (só o carving roda, e quase nada aparece). */
+async function unlockIfEncrypted(r, path) {
+  const enc = (r.encrypted || [])[0];
+  if (!enc) return r;
+  let error = "";
+  for (;;) {
+    const key = await passwordBox(t("Volume criptografado"),
+      t("{label} está criptografado ({kind}). Digite a senha para analisar o conteúdo. A senha não é gravada em lugar nenhum.", { label: enc.label, kind: enc.kind }), error);
+    if (key === null) {
+      r.warnings = [...(r.warnings || []), t("Sem a senha, os dados do volume criptografado continuam cifrados: quase nada será encontrado.")];
+      return r;
+    }
+    try {
+      return await call({ cmd: "open", path, key, unlock_at: enc.start });
+    } catch (e) {
+      error = e.message;
+    }
+  }
+}
+
+/** Pede uma senha; devolve o texto ou null (cancelado). */
+function passwordBox(title, text, error) {
+  return new Promise((res) => {
+    const box = el("div");
+    box.append(el("p", null, text));
+    const input = el("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", t("Senha"));
+    input.className = "password";
+    box.append(input);
+    if (error) box.append(el("p", "error", error));
+    const row = el("div", "row gap");
+    const skip = el("button", "ghost", t("Continuar sem a senha"));
+    row.append(skip);
+    box.append(row);
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; $("modal").hidden = true; input.value = ""; res(v); };
+    skip.onclick = () => finish(null);
+    input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); finish(input.value); } };
+    modal(title, box).then(() => finish(input.value));
+    $("modal-ok").textContent = t("Desbloquear");
+    input.focus();
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
 }
 
 /** Copia o disco para um .img (tolerante a setores ruins) e depois oferece abrir a cópia. */
@@ -602,11 +655,11 @@ async function loadSession() {
     await ensureHelper(false);
     let st;
     try {
-      st = await call({ cmd: "load_session", path });
+      st = await loadSessionWithKey(path);
     } catch (e) {
       if (!S.elevated && /permiss|denied|negad/i.test(e.message)) {
         await ensureHelper(true);
-        st = await call({ cmd: "load_session", path });
+        st = await loadSessionWithKey(path);
       } else throw e;
     }
     S.deep = !!st.carve;
@@ -622,6 +675,25 @@ async function loadSession() {
   } catch (e) {
     goStep(1);
     step1Error(e.message);
+  }
+}
+
+/** Sessão de volume criptografado: pede a senha (o helper avisa com `needs_key`). */
+async function loadSessionWithKey(path) {
+  try {
+    return await call({ cmd: "load_session", path });
+  } catch (e) {
+    if (!/needs_key/.test(e.code || "")) throw e;
+  }
+  let error = "";
+  for (;;) {
+    const key = await passwordBox(t("Volume criptografado"), t("Esta sessão é de um volume criptografado. Digite a senha para continuar."), error);
+    if (key === null) throw new Error(t("Sessão não aberta: falta a senha do volume criptografado."));
+    try {
+      return await call({ cmd: "load_session", path, key });
+    } catch (e) {
+      error = e.message;
+    }
   }
 }
 

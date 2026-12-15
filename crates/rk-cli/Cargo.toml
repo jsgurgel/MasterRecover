@@ -24,3 +24,4 @@ rk-engine = { path = "../rk-engine" }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
+zeroize = "1"
