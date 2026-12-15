@@ -8,6 +8,7 @@ pub mod content;
 pub mod export;
 pub mod imaging;
 pub mod model;
+pub mod office;
 pub mod report;
 pub mod subsource;
 

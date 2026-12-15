@@ -477,6 +477,7 @@ async function preview(it) {
   const body = $("preview-body"), meta = $("preview-meta");
   if (S.previewUrl) { URL.revokeObjectURL(S.previewUrl); S.previewUrl = null; }
   body.replaceChildren(el("p", "muted", "Carregando…"));
+  body.style.flexDirection = "";
   meta.replaceChildren();
   const addMeta = (k, v) => { if (v) meta.append(el("dt", null, k), el("dd", null, v)); };
   addMeta("Nome", it.name);
@@ -486,11 +487,12 @@ async function preview(it) {
   addMeta("Origem", ORIGIN[it.origin]);
   addMeta("Estado", CONF[it.confidence]);
   try {
-    const r = await call({ cmd: "preview", entry: it.id, max: 8 * 1024 * 1024 });
+    const media = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|mp4|m4v|mov|webm|mkv|ogv)$/i.test(it.name);
+    const r = await call({ cmd: "preview", entry: it.id, max: (media ? 16 : 8) * 1024 * 1024 });
     if (S.current !== it.id) return;
     const bytes = b64ToBytes(r.data);
     body.replaceChildren();
-    if (/^(image|audio|video)\//.test(r.mime) && !r.truncated) {
+    if (/^(image|audio|video)\//.test(r.mime) && (!r.truncated || !r.mime.startsWith("image/"))) {
       S.previewUrl = URL.createObjectURL(new Blob([bytes], { type: r.mime }));
       let m;
       if (r.mime.startsWith("image/")) {
@@ -498,9 +500,16 @@ async function preview(it) {
         m.onerror = () => body.replaceChildren(el("p", "muted", "A imagem não pôde ser exibida: o conteúdo pode estar danificado."));
       } else {
         m = el(r.mime.startsWith("audio/") ? "audio" : "video"); m.controls = true;
+        m.onerror = () => body.replaceChildren(el("p", "muted", "Este conteúdo não pôde ser reproduzido: formato sem suporte no visualizador ou arquivo danificado."));
+        if (r.truncated) body.append(el("p", "muted", "Arquivo grande: só o início (16 MiB) é reproduzido na pré-visualização."));
       }
       m.src = S.previewUrl;
       body.append(m);
+    } else if (r.kind === "office") {
+      const txt = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      body.append(el("p", "muted", "Texto extraído do documento (sem formatação)" + (r.truncated ? ", parcial." : ".")));
+      body.append(el("pre", null, txt.trim() ? txt : "(o documento não tem texto legível)"));
+      body.style.flexDirection = "column";
     } else if (r.mime === "text/plain") {
       const txt = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 64 * 1024));
       body.append(el("pre", null, txt));

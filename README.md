@@ -93,6 +93,14 @@ UTF-8 com BOM, como o Excel em pt-BR espera). Nomes vindos do disco são tratado
 hostis: no HTML todo texto é escapado e a página proíbe scripts (CSP); no CSV, células que
 começariam uma fórmula recebem um apóstrofo.
 
+## Pré-visualização
+
+Ao clicar num arquivo, o painel mostra imagens, texto, áudio e vídeo (MP3, WAV, OGG/Opus,
+FLAC, M4A, MP4, MOV, WebM), com o início do arquivo quando ele é grande. Documentos do
+Office mostram o texto, sem formatação: DOCX, XLSX (células por linha), PPTX (por slide) e
+ODT/ODS/ODP. DOC/XLS/PPT antigos mostram os trechos legíveis encontrados no arquivo. Outros
+tipos mostram os primeiros bytes em hexadecimal.
+
 ## Cópia de discos com defeito
 
 No app, cada disco tem o botão "Copiar para imagem…". A cópia funciona como no GNU

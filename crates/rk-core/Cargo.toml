@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+miniz_oxide = "0.8"
 rk-block = { path = "../rk-block" }
 serde = { version = "1", features = ["derive"] }
 

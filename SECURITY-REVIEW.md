@@ -298,3 +298,21 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
   injeção de fórmulas (CWE-1236). Há testes com `=HYPERLINK`, `-2+3` e `@SUM`.
 - **Arquivo:** criado com `create_unique` (sem sobrescrever, sem seguir link, 0600), dado
   ao usuário dono, numa pasta que passou pela checagem de dono quando elevado.
+
+## Pré-visualização de Office, áudio e vídeo (2026-12-15)
+
+- **ZIP (DOCX/XLSX/PPTX/ODF):** leitor próprio, sem dependência nova além do
+  `miniz_oxide` já usado. Todo offset e tamanho do diretório central e do cabeçalho local
+  é conferido com `get`/`checked_add`. Teto de 20 000 entradas, 32 MiB descompactados por
+  parte (`decompress_to_vec_with_limit`, contra "zip bomb"), 20 planilhas e 200 slides.
+  Só métodos 0 (armazenado) e 8 (deflate). O arquivo lido tem no máximo 16 MiB.
+- **XML:** varredura de texto, sem DTD nem entidades externas (XXE impossível); só as cinco
+  entidades padrão e referências numéricas. Saída limitada a 256 KiB.
+- **DOC/XLS/PPT:** não interpreta o formato OLE; só junta trechos legíveis
+  (Windows-1252 e UTF-16LE).
+- **Testes:** documentos montados à mão, cada truncamento de um DOCX válido e 500
+  mutações aleatórias, sem pânico. Testado com DOCX, XLSX, ODT e DOC gerados pelo
+  LibreOffice, lidos de uma imagem ext4 pelo helper.
+- **Interface:** o texto é inserido com `textContent` (sem HTML). A mídia é tocada pelo
+  `<audio>`/`<video>` do webview a partir de um blob. SVG é exibido só via `<img>`, onde
+  scripts não rodam.

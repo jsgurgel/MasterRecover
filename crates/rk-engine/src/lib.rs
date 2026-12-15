@@ -115,10 +115,18 @@ fn mime(name: &str) -> &'static str {
         "bmp" => "image/bmp",
         "webp" => "image/webp",
         "txt" | "csv" | "md" | "log" | "ini" | "json" | "xml" | "html" | "htm" => "text/plain",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" | "aac" => "audio/mp4",
         "mp4" | "m4v" => "video/mp4",
-        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "webm" | "mkv" => "video/webm",
+        "ogv" => "video/ogg",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
@@ -496,6 +504,18 @@ impl Engine {
         let Some(e) = res.entries.get(i) else { return err("item não encontrado") };
         if e.is_dir {
             return err("é uma pasta");
+        }
+        // Documentos do Office: lê o arquivo inteiro (até o teto) e devolve só o texto.
+        if rk_core::office::is_office(&e.name) {
+            if let Ok(data) = rk_core::read_to_vec(src.as_ref(), e, PREVIEW_MAX) {
+                if let Some(text) = rk_core::office::extract_text(&e.name, &data) {
+                    return json!({
+                        "ok": true, "mime": "text/plain", "kind": "office", "size": e.size,
+                        "truncated": e.size > PREVIEW_MAX || text.len() >= rk_core::office::MAX_TEXT,
+                        "data": base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
+                    });
+                }
+            }
         }
         match rk_core::read_to_vec(src.as_ref(), e, max) {
             Ok(data) => json!({
