@@ -16,6 +16,7 @@ cargo test --workspace
 ./testdata/measure_recovery.sh     # taxa de recuperação dos excluídos (hash idêntico)
 ./testdata/measure_carving.sh      # taxa de acerto e falsos positivos do carving
 ./testdata/measure_carving_text.sh # carving de HTML, XML, e-mail, vCard e iCalendar
+./testdata/measure_carve_frag.sh   # JPEG partido em dois pedaços (gera a imagem com gen_carve_frag.py; requer python3-pil)
 ./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
 ./testdata/gen_formatted.sh        # cópias formatadas (NTFS/FAT32/exFAT, mesmo FS e FS diferente)
 ./testdata/gen_lostparts.sh        # disco com 4 partições e a tabela de partições apagada
@@ -102,6 +103,17 @@ Formatos de texto acabam onde o texto acaba (o resto do último cluster vem zera
 sistema de arquivos) e precisam fechar a estrutura (`</html>`, cabeçalhos de e-mail,
 `END:VCARD`…). Medido com 138 páginas HTML/XML reais de `/usr/share/doc`: 138 com hash
 idêntico e nenhum falso positivo.
+
+**JPEG fragmentado.** Todo JPEG achado é conferido decodificando os dados comprimidos
+(Huffman, sem montar a imagem): assim se sabe o ponto exato em que os bytes deixam de ser
+do arquivo. Se a foto foi gravada em dois pedaços com outra coisa no meio, o app volta a
+cortes candidatos antes desse ponto e procura adiante, até 16 MiB, o bloco em que a
+decodificação continua e termina no fim do arquivo com o número certo de blocos de imagem
+("bifragment gap carving", Garfinkel 2007). Um classificador de blocos (zeros, texto, dados
+de JPEG, dados de alta entropia) descarta de cara o que não pode ser continuação. Medido com
+42 JPEGs partidos (lacuna de bytes aleatórios, zeros, texto, miolo de outro JPEG ou um JPEG
+inteiro) e 14 inteiros: 42/42 e 14/14 com hash idêntico, nenhum extra. JPEG progressivo
+(raro em câmeras) ainda não é reparado: volta só o primeiro pedaço.
 
 ## Formatos de imagem
 

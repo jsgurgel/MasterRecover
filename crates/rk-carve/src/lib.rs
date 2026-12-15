@@ -8,11 +8,14 @@
 
 #![forbid(unsafe_code)]
 
+mod jpegdec;
 mod more;
 mod text;
 
 use rk_block::{BlockSource, CachedSource};
 use rk_core::{Confidence, Content, Entry, Origin, Run, ScanResult};
+
+pub use jpegdec::{classify, BlockClass};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -635,6 +638,8 @@ const MAX_PTR_INDEX: usize = 500_000;
 /// Teto de tentativas de parser na segunda passada.
 const MAX_RETRY_PARSES: u32 = 50_000;
 const MAX_RETRIES: usize = 200_000;
+/// Reparos de JPEG partido por varredura (cada um lê até 16 MiB adiante).
+const MAX_JPEG_REPAIRS: u32 = 512;
 
 /// Se `b` parece um bloco de ponteiros do ext2/3, devolve a lista de ponteiros:
 /// valores u32 não nulos, distintos, menores que `max_block`, em poucas sequências
@@ -769,6 +774,10 @@ pub fn carve_visit(
     let mut ptr_count = 0usize;
     // Candidatos para nova tentativa com o mapa de blocos: (offset, formato, entrada atual).
     let mut retries: Vec<(u64, usize, Option<usize>)> = Vec::new();
+    // JPEG partido em dois: tentativas de decodificação e de reparo (cada reparo lê até 16 MiB).
+    // Bytes decodificados ao todo nos reparos de JPEG partido (~4 min no pior caso).
+    let mut jpeg_budget: u64 = 8 << 30;
+    let mut jpeg_repairs: u32 = 0;
     while pos < total {
         if !progress(pos, total) {
             out.res.stopped_at = Some(pos);
@@ -836,6 +845,36 @@ pub fn carve_visit(
                 if found.is_none() {
                     found = try_parse(&cached, f, abs, total, &Layout::Linear).map(|h| (h, Layout::Linear));
                 }
+                // JPEG: confere decodificando; se os dados quebram no meio, tenta remontar
+                // os dois pedaços (o 2º vem depois de uma lacuna de outros dados).
+                let mut jump_override = None;
+                if fi == 0 && !matches!(found, Some((_, Layout::Ext2Indirect { .. }))) {
+                    let check = match &found {
+                        Some((hit, _)) => jpegdec::check(&cached, abs, hit.len),
+                        None => jpegdec::Check::Broken(0),
+                    };
+                    match (check, found.as_mut()) {
+                        (jpegdec::Check::Ok(len), Some((hit, _))) if len == hit.len => hit.strong = true,
+                        (jpegdec::Check::Broken(_), _) if jpeg_repairs < MAX_JPEG_REPAIRS && jpeg_budget > 0 => {
+                            jpeg_repairs += 1;
+                            let unit = if abs.is_multiple_of(4096) { 4096 } else { 512 };
+                            let max = f.max.min(total - abs);
+                            if let Some(r) = jpegdec::repair(&cached, abs, unit, max, &mut jpeg_budget) {
+                                let mut offs = Vec::new();
+                                for &(start, len) in &r.pieces {
+                                    offs.extend((0..len.div_ceil(unit)).map(|k| start + k * unit));
+                                }
+                                let cut = r.pieces.first().map_or(0, |p| p.1);
+                                jump_override = Some(abs + cut);
+                                found = Some((
+                                    Hit { len: r.len, ext: "jpg", strong: false },
+                                    Layout::Blocks { bs: unit, offs: std::rc::Rc::new(offs) },
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let Some((hit, layout)) = found else {
                     // Falhou: talvez fragmentado no ext2/3. Tenta de novo no fim, com o índice.
                     if f.magic.len() >= 3 && retries.len() < MAX_RETRIES {
@@ -849,8 +888,10 @@ pub fn carve_visit(
                 }
                 // Não procura assinaturas dentro do arquivo encontrado (evita miniaturas
                 // embutidas e duplicatas): pula para o fim, alinhado.
-                let end = match layout.runs(abs, hit.len).and_then(|r| r.last().cloned()) {
-                    Some(Run::Data { offset, len }) if layout == Layout::Linear || offset > abs => offset.saturating_add(len),
+                let end = match (jump_override, layout.runs(abs, hit.len).and_then(|r| r.last().cloned())) {
+                    // Remontado: a lacuna entre os pedaços ainda tem de ser varrida.
+                    (Some(e), _) => e,
+                    (None, Some(Run::Data { offset, len })) if layout == Layout::Linear || offset > abs => offset.saturating_add(len),
                     _ => abs.saturating_add(hit.len),
                 };
                 jumped_to = Some(end.div_ceil(align).saturating_mul(align));

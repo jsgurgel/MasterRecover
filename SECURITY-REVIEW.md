@@ -462,3 +462,24 @@ leitura SMART em disco real exige root/admin e não foi feita.
   de 256 MiB: custo de ler e varrer a área, não travamento.
 - Ferramenta de teste: sem `mkfs.hfsplus` no sistema, `testdata/make_hfsplus.py` cria o
   volume vazio e o driver do kernel faz toda a gravação e exclusão.
+
+## JPEG partido e classificador de blocos (2026-12-15)
+
+- O decodificador só lê pela fonte (`Mapped`, com checagem de soma em toda posição) e
+  nunca indexa sem `get`; tabelas de Huffman impossíveis são recusadas; coeficiente além
+  do 64º, DC fora da faixa, RSTn fora de ordem e bytes sobrando no fim do trecho são erro
+  (o decodificador para, não entra em pânico). Progressivo, aritmético e sem perdas são
+  "sem suporte".
+- Custo limitado: até 4 096 estados salvos por arquivo; lacuna de até 16 MiB; cortes até
+  64 KiB antes do erro; até 512 reparos por varredura; bytes decodificados por reparo até
+  48 MiB + 128 × o 1º pedaço (máx. 512 MiB) e 8 GiB por varredura. Tentativas que chegam ao
+  fim do arquivo antes do último bloco, ou que falham no mesmo ponto do 2º pedaço (dano
+  real ali), podam as tentativas que dariam no mesmo resultado.
+- Sequências de zeros: até 4 096 bytes zero seguidos são aceitos (JPEG real do sistema com
+  976); um bloco inteiro de zeros é lacuna.
+- Fuzzing: `crates/rk-carve/tests/fuzz_jpeg.rs` corrompe janelas de 512 KiB em volta dos
+  JPEGs partidos (bytes trocados, marcadores no meio dos dados, zeros, cabeçalho mexido).
+  600 execuções sem pânico; a mais lenta, 0,47 s (antes da poda, 4,1 s: 2º pedaço
+  danificado e toda tentativa ia até o fim).
+- Regressão de carving: 12/12, 18/18 (carve2) e 9/9 (texto), sem extras; imagens intactas
+  (check_readonly).
