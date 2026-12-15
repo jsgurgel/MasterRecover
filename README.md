@@ -50,6 +50,7 @@ rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTF
 rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
+rk image <fonte> --out <pasta> [--name N]     # copia para N.img + N.map (setores ruins tolerados; retoma)
 ```
 
 Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
@@ -74,6 +75,15 @@ baixa.
 
 Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
 zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
+
+## Cópia de discos com defeito
+
+No app, cada disco tem o botão "Copiar para imagem…". A cópia funciona como no GNU
+ddrescue. Primeiro copia tudo o que lê sem esforço, em blocos de 1 MiB, e salta adiante a
+cada erro. Depois volta às áreas puladas. Por fim, lê setor a setor o que falhou. Os
+setores ilegíveis ficam zerados na imagem. O mapa (`.map`, no formato do ddrescue) guarda o
+estado: escolher a mesma pasta continua a cópia de onde parou. Terminada a cópia, a
+recuperação é feita a partir da imagem, sem desgastar mais o disco.
 
 ## Histórico do NTFS ($UsnJrnl)
 

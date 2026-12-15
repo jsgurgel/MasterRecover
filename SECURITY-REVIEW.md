@@ -236,3 +236,22 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
   Os nomes viram componentes de exportação e passam pela mesma higienização dos demais.
 - **Não verificado:** os testes usam registros sintéticos. O ntfs-3g não grava o
   `$UsnJrnl`, então falta conferir com um diário gerado pelo Windows.
+
+## Cópia tolerante a erros (2026-12-15)
+
+- **Origem só lida:** a cópia lê pela `BlockSource`, que não tem escrita.
+- **Destino:** passa pela mesma `check_destination` da exportação (pasta comum, nunca no
+  disco de origem) e, se o helper está elevado, pela checagem de dono da pasta. O nome é
+  higienizado.
+- **Arquivos novos:** a imagem é criada com `create_new` + `O_NOFOLLOW`, modo 0600, e passa
+  ao usuário. O mapa é gravado num `.tmp` novo e trocado com `rename`, que não segue links.
+- **Retomada:** quando o helper roda elevado, os arquivos existentes poderiam ser trocados
+  por um link para um arquivo do sistema. Por isso a imagem e o mapa são abertos sem seguir
+  links (`O_NOFOLLOW` no Linux, `FILE_FLAG_OPEN_REPARSE_POINT` no Windows), e
+  `Owner::owns_file` confere pelo próprio handle que o arquivo é comum, tem um único nome
+  (sem link físico) e pertence ao usuário. Um mapa inválido, com buracos, fora de ordem,
+  com tamanho diferente da fonte ou maior que 64 MiB, é recusado.
+- **Testes:** `rk-core/tests/imaging.rs` simula setores ruins isolados e uma área ruim
+  cruzando blocos, interrompe e retoma a cópia, e tenta um link no lugar da imagem. Também
+  testado de ponta a ponta pelo helper real.
+- **Não verificado:** disco físico com defeito real (exige root e hardware).

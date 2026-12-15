@@ -138,6 +138,23 @@ fn main() {
             });
             continue;
         }
+        if req.get("cmd").and_then(Value::as_str) == Some("image") {
+            if engine.lock().scanning {
+                send(json!({ "id": id, "ok": false, "error": "há uma varredura ou cópia em andamento" }));
+                continue;
+            }
+            let eng = Arc::clone(&engine);
+            let snd = send.clone();
+            send(json!({ "id": id, "ok": true, "started": true }));
+            std::thread::spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rk_engine::run_image(&eng, &req, &snd)));
+                if r.is_err() {
+                    eng.lock().scanning = false;
+                    snd(json!({ "event": "image_error", "error": "erro interno durante a cópia" }));
+                }
+            });
+            continue;
+        }
         let mut resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.handle(&req)))
             .unwrap_or_else(|_| json!({ "ok": false, "error": "erro interno" }));
         if let Some(o) = resp.as_object_mut() {

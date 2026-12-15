@@ -26,6 +26,12 @@ impl Owner {
         imp::owns(&self.0, path)
     }
 
+    /// O arquivo aberto pertence a este usuário e tem um único nome (não é um link
+    /// físico para um arquivo de outro lugar)? Conferido pelo próprio handle.
+    pub fn owns_file(&self, f: &std::fs::File) -> io::Result<bool> {
+        imp::owns_file(&self.0, f)
+    }
+
     /// Passa `path` (sem seguir links) a este usuário.
     pub fn give(&self, path: &Path) -> io::Result<()> {
         imp::give(&self.0, path)
@@ -46,6 +52,11 @@ mod imp {
 
     pub(super) fn owns(uid: &Id, path: &Path) -> io::Result<bool> {
         Ok(std::fs::metadata(path)?.uid() == *uid)
+    }
+
+    pub(super) fn owns_file(uid: &Id, f: &std::fs::File) -> io::Result<bool> {
+        let md = f.metadata()?;
+        Ok(md.uid() == *uid && md.nlink() == 1)
     }
 
     pub(super) fn give(uid: &Id, path: &Path) -> io::Result<()> {
@@ -159,12 +170,27 @@ mod imp {
 
     pub(super) fn owns(sid: &Id, path: &Path) -> io::Result<bool> {
         let f = open(path, READ_CONTROL, true)?;
+        owns_handle(sid, f.as_raw_handle())
+    }
+
+    pub(super) fn owns_file(sid: &Id, f: &std::fs::File) -> io::Result<bool> {
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        // SAFETY: estrutura simples, preenchida pela chamada.
+        let mut fi: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: handle válido enquanto `f` vive.
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut fi) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fi.nNumberOfLinks == 1 && owns_handle(sid, f.as_raw_handle())?)
+    }
+
+    fn owns_handle(sid: &Id, h: std::os::windows::io::RawHandle) -> io::Result<bool> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: handle válido; `owner` aponta para dentro de `sd`, liberado com LocalFree.
         let rc = unsafe {
             GetSecurityInfo(
-                f.as_raw_handle(),
+                h,
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION,
                 &mut owner,

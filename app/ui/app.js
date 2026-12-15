@@ -97,6 +97,11 @@ async function loadDisks() {
       if (d.rotational === true) tags.append(el("span", "tag", "HDD"));
       if (!d.readable) tags.append(el("span", "tag", "Pedirá permissão de administrador"));
       c.append(tags);
+      const img = el("button", "ghost small", "Copiar para imagem…");
+      img.title = "Para discos com defeito: copia tudo para um arquivo, pulando setores ruins, e recupera da cópia";
+      img.onclick = (e) => { e.stopPropagation(); imageDisk(d, !d.readable); };
+      img.onkeydown = (e) => e.stopPropagation();
+      c.append(img);
       const go = () => openSource(d.path, !d.readable);
       c.onclick = go;
       c.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
@@ -129,6 +134,39 @@ async function openSource(path, needElevation) {
     showScanScreen(r);
     await call({ cmd: "scan", deep: S.deep });
   } catch (e) {
+    step1Error(e.message);
+  }
+}
+
+/** Copia o disco para um .img (tolerante a setores ruins) e depois oferece abrir a cópia. */
+async function imageDisk(d, needElevation) {
+  step1Error("");
+  try {
+    await ensureHelper(needElevation);
+    let r;
+    try {
+      r = await call({ cmd: "open", path: d.path });
+    } catch (e) {
+      if (!S.elevated && /permiss|denied|negad/i.test(e.message)) {
+        await ensureHelper(true);
+        r = await call({ cmd: "open", path: d.path });
+      } else throw e;
+    }
+    const ok = await confirmBox("Escolha uma pasta em OUTRO disco, com pelo menos " + human(d.size) +
+      " livres. Se a cópia for interrompida, escolha a mesma pasta depois para continuar de onde parou.");
+    if (!ok) return;
+    const dest = await invoke("pick_folder");
+    if (!dest) return;
+    const name = (d.model || "disco").replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 60) || "disco";
+    showScanScreen(r);
+    S.imaging = true;
+    $("scan-title").textContent = "Copiando o disco para uma imagem…";
+    $("btn-results").hidden = true;
+    clearInterval(S.statusTimer);
+    $("live-counts").replaceChildren();
+    await call({ cmd: "image", dest, name });
+  } catch (e) {
+    S.imaging = false;
     step1Error(e.message);
   }
 }
@@ -187,6 +225,35 @@ function onEvent(ev) {
         $("scan-phase").textContent = `Varredura profunda: ${pct.toFixed(1).replace(".", ",")}% (${human(p.done)} de ${human(p.total)})`;
       }
       break;
+    case "image_progress": {
+      const pct = p.total ? (p.pos / p.total) * 100 : 0;
+      $("bar").style.width = pct.toFixed(1) + "%";
+      const pass = ["", "leitura rápida", "áreas puladas", "setor a setor"][p.pass] || "";
+      $("scan-phase").textContent = `Passada ${p.pass} (${pass}): copiados ${human(p.finished)} de ${human(p.total)}` +
+        (p.bad ? ` · ilegíveis ${human(p.bad)}` : "");
+      break;
+    }
+    case "image_done": {
+      S.imaging = false;
+      $("btn-pause").disabled = true; $("btn-stop").disabled = true;
+      $("btn-results").hidden = false;
+      $("scan-title").textContent = p.stopped ? "Cópia interrompida" : "Cópia concluída";
+      const box = el("div");
+      box.append(el("p", null, `Copiados ${human(p.finished)} de ${human(p.total)}.` + (p.bad ? ` ${human(p.bad)} ilegíveis (ficaram zerados na imagem).` : "")));
+      box.append(el("p", null, "Imagem: " + p.image));
+      box.append(el("p", "muted", "Mapa: " + p.map + (p.stopped ? " — escolha a mesma pasta para continuar a cópia." : "")));
+      if (!p.stopped) box.append(el("p", null, "Agora a recuperação será feita a partir da imagem, sem mexer mais no disco."));
+      modal(p.stopped ? "Cópia interrompida" : "Cópia concluída", box).then(() => {
+        if (!p.stopped) openSource(p.image, false);
+        else goStep(1);
+      });
+      break;
+    }
+    case "image_error":
+      S.imaging = false;
+      $("btn-results").hidden = false;
+      modal("Não foi possível copiar o disco", p.error || "erro desconhecido").then(() => goStep(1));
+      break;
     case "paused":
       $("scan-phase").textContent = "Pausado. Você pode salvar a sessão e continuar depois.";
       break;
@@ -211,8 +278,8 @@ function onEvent(ev) {
       break;
     case "helper_exit":
       S.helper = false; S.elevated = false;
-      if (S.scanning) modal("O processo de leitura foi encerrado", "Abra o disco novamente. Se salvou a sessão, você pode continuar dela.");
-      S.scanning = false;
+      if (S.scanning || S.imaging) modal("O processo de leitura foi encerrado", "Abra o disco novamente. Se salvou a sessão, você pode continuar dela.");
+      S.scanning = false; S.imaging = false;
       break;
   }
 }

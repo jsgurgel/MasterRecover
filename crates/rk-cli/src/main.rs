@@ -73,6 +73,17 @@ enum Cmd {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    /// Copia o disco (ou imagem) para um arquivo .img em OUTRO disco, tolerando setores
+    /// ruins, com mapa no formato do ddrescue (.map). Rodar de novo retoma a cópia.
+    Image {
+        source: PathBuf,
+        /// Pasta de destino (precisa existir e estar em outro disco).
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Nome dos arquivos (sem extensão).
+        #[arg(short, long, default_value = "disco")]
+        name: String,
+    },
     /// Recupera arquivos para uma pasta em OUTRO disco.
     Recover {
         source: PathBuf,
@@ -280,6 +291,30 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Deep { source, out } => deep(&source, out.as_deref())?,
+        Cmd::Image { source, out, name } => {
+            let src = FileSource::open(&source)?;
+            let info = src.info();
+            let out = std::fs::canonicalize(&out)?;
+            let mut last = 0u64;
+            let rep = rk_core::imaging::create_image(&src, &info, &out, &name, &Default::default(), |p| {
+                let pct = if p.total == 0 { 100 } else { p.pos.saturating_mul(100) / p.total };
+                if pct != last {
+                    eprint!("\r  passada {}: {pct}%  copiados {}  ilegíveis {}   ", p.pass, human(p.finished), human(p.bad));
+                    last = pct;
+                }
+                true
+            })?;
+            eprintln!();
+            println!(
+                "Imagem: {}\nMapa:   {}\nCopiados {} de {}; ilegíveis {}{}",
+                rep.image.display(),
+                rep.map.display(),
+                human(rep.finished),
+                human(rep.total),
+                human(rep.bad),
+                if rep.resumed { " (retomada)" } else { "" }
+            );
+        }
         Cmd::Recover { source, out, partition, deleted } => {
             let out = std::fs::canonicalize(&out)?;
             let fsrc = FileSource::open(&source)?;

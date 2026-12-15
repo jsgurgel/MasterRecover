@@ -28,6 +28,7 @@ const ALLOWED: &[&str] = &[
     "list_disks",
     "open",
     "scan",
+    "image",
     "status",
     "children",
     "query",

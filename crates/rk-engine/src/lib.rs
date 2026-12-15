@@ -795,6 +795,56 @@ fn find_lost_volumes(engine: &Engine, src: &Arc<dyn BlockSource>) {
     }
 }
 
+/// Copia a fonte aberta para `<dest>/<name>.img` (+ `.map`), tolerando setores ruins;
+/// retoma se a cópia já existir. Usa o mesmo controle de pausa/parada da varredura.
+pub fn run_image(engine: &Engine, req: &Value, emit: &dyn Fn(Value)) {
+    let fail = |m: String| emit(json!({ "event": "image_error", "error": m }));
+    let Some(dest) = s_str(req, "dest") else { return fail("destino ausente".into()) };
+    let name = s_str(req, "name").unwrap_or("disco");
+    let dest = match std::fs::canonicalize(dest) {
+        Ok(d) => d,
+        Err(e) => return fail(format!("destino inválido: {e}")),
+    };
+    if let Err(e) = owned_by_user(&dest, engine.owner.as_ref()) {
+        return fail(e);
+    }
+    let (src, info) = {
+        let mut st = engine.lock();
+        let Some(o) = st.opened.as_ref() else { return fail("nenhuma fonte aberta".into()) };
+        let x = (Arc::clone(&o.src), o.info.clone());
+        st.scanning = true;
+        x
+    };
+    engine.control.store(RUN, Ordering::SeqCst);
+    let opts = rk_core::imaging::ImageOptions { owner: engine.owner.clone() };
+    let mut last = std::time::Instant::now();
+    let r = rk_core::imaging::create_image(src.as_ref(), &info, &dest, name, &opts, |p| {
+        loop {
+            match engine.control.load(Ordering::SeqCst) {
+                STOP => return false,
+                PAUSE => {
+                    emit(json!({ "event": "paused", "done": p.finished, "total": p.total }));
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                _ => break,
+            }
+        }
+        if last.elapsed().as_millis() > 300 {
+            emit(json!({ "event": "image_progress", "pass": p.pass, "pos": p.pos, "total": p.total,
+                         "finished": p.finished, "bad": p.bad }));
+            last = std::time::Instant::now();
+        }
+        true
+    });
+    engine.lock().scanning = false;
+    engine.control.store(RUN, Ordering::SeqCst);
+    match r {
+        Ok(rep) => emit(json!({ "event": "image_done", "image": display_path(&rep.image), "map": display_path(&rep.map),
+            "total": rep.total, "finished": rep.finished, "bad": rep.bad, "stopped": rep.stopped, "resumed": rep.resumed })),
+        Err(e) => fail(e.to_string()),
+    }
+}
+
 /// (início, tamanho, sistema de arquivos, faixas dos arquivos vivos) de um volume.
 type VolInfo = (u64, u64, String, Vec<(u64, u64)>);
 
