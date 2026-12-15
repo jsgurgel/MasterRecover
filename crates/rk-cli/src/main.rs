@@ -25,6 +25,19 @@ struct Cli {
     /// decifrados. `image` e `info` sempre usam a mídia como está (cifrada).
     #[arg(long, global = true)]
     key_file: Option<PathBuf>,
+    /// Outro disco/imagem do mesmo RAID ou VG do LVM (repetível; a fonte é o primeiro
+    /// membro). `missing` marca um membro ausente (só com `--raid` informado). Com md, os
+    /// superblocos dizem a ordem; sem metadados, os parâmetros são deduzidos.
+    #[arg(long = "member", global = true)]
+    members: Vec<PathBuf>,
+    /// Parâmetros do RAID na ordem dos membros: `nível[,chunk[,layout]]` ou
+    /// `level=5,chunk=64K,layout=ls,offset=1M,copies=2,q_last`. `auto` (padrão) usa os
+    /// superblocos md ou deduz.
+    #[arg(long, global = true)]
+    raid: Option<String>,
+    /// Volume lógico do LVM a abrir (`vg/lv`); `--lv ""` ignora o LVM.
+    #[arg(long, global = true)]
+    lv: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -44,23 +57,76 @@ fn read_key(p: &std::path::Path) -> Result<zeroize::Zeroizing<Vec<u8>>, Box<dyn 
     Ok(zeroize::Zeroizing::new(std::fs::read(p)?))
 }
 
-/// Abre a fonte; com senha, devolve o volume criptografado já decifrado. Sem senha,
-/// avisa se houver volume criptografado.
-fn open_source(path: &std::path::Path, key: Option<&[u8]>) -> Result<Arc<dyn BlockSource>, Box<dyn std::error::Error>> {
-    let src: Arc<dyn BlockSource> = Arc::new(AnySource::open(path)?);
-    match key {
-        Some(k) => {
-            let (s, start) = rk_engine::unlock_source(&src, k, None)?;
-            eprintln!("volume criptografado desbloqueado (início em {start})");
-            Ok(s)
-        }
-        None => {
-            for e in rk_engine::encrypted_volumes(&src) {
-                eprintln!("aviso: {} é {} (criptografado): use --key-file para abrir", e.label, e.kind.label());
-            }
-            Ok(src)
-        }
+/// Como abrir: membros extras, RAID e LVM (opções globais).
+struct OpenOpts {
+    members: Vec<PathBuf>,
+    raid: Option<serde_json::Value>,
+    lv: Option<String>,
+}
+
+/// `--raid`: "5,64K,ls" ou "level=5,chunk=64K,...".
+fn parse_raid(s: &str) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
+    if s.trim().eq_ignore_ascii_case("auto") {
+        return Ok(None);
     }
+    let mut m = serde_json::Map::new();
+    for (i, tok) in s.split(',').map(str::trim).filter(|t| !t.is_empty()).enumerate() {
+        let (k, v) = match tok.split_once('=') {
+            Some((k, v)) => (k.trim().to_string(), v.trim().to_string()),
+            None if tok == "q_last" => ("q_last".into(), "true".into()),
+            None => (["level", "chunk", "layout"].get(i).ok_or("--raid: valor a mais")?.to_string(), tok.to_string()),
+        };
+        let val = match k.as_str() {
+            "q_last" => serde_json::Value::Bool(v != "false"),
+            "copies" => serde_json::Value::from(v.parse::<u64>()?),
+            "level" | "chunk" | "layout" | "offset" => serde_json::Value::from(v),
+            other => return Err(format!("--raid: parâmetro desconhecido {other}").into()),
+        };
+        m.insert(if k == "offset" { "offsets".into() } else { k }, val);
+    }
+    Ok(Some(serde_json::Value::Object(m)))
+}
+
+/// Abre a fonte com a mesma pilha do app (RAID, LVM, senha). Sem senha, avisa se houver
+/// volume criptografado.
+fn open_source(o: &OpenOpts, path: &std::path::Path, key: Option<&[u8]>) -> Result<rk_engine::stack::Stack, Box<dyn std::error::Error>> {
+    let mut paths = vec![Some(path.to_string_lossy().into_owned())];
+    for m in &o.members {
+        paths.push(if m.as_os_str() == "missing" { None } else { Some(m.to_string_lossy().into_owned()) });
+    }
+    let spec = rk_engine::stack::Spec { paths, raid: o.raid.as_ref(), lv: o.lv.clone(), key, unlock_at: None, block_only: false };
+    let st = match rk_engine::stack::open(&spec) {
+        Ok(s) => s,
+        Err(f) => {
+            if f.code == Some("needs_lv") {
+                for l in &f.lvs {
+                    eprintln!("  {}/{}  {}  {}", l.vg, l.name, human(l.size), l.kind);
+                }
+                return Err(format!("{}: use --lv vg/lv (ou --lv \"\" para ignorar o LVM)", f.error).into());
+            }
+            return Err(f.error.into());
+        }
+    };
+    if let Some(r) = &st.raid {
+        eprintln!(
+            "RAID: {} ({})",
+            r.get("desc").and_then(|v| v.as_str()).unwrap_or(""),
+            r.get("method").and_then(|v| v.as_str()).unwrap_or("")
+        );
+    }
+    if let Some(l) = &st.lv {
+        eprintln!("LVM: volume lógico {l}");
+    }
+    if let Some(start) = st.unlocked {
+        eprintln!("volume criptografado desbloqueado (início em {start})");
+    }
+    for w in &st.warnings {
+        eprintln!("aviso: {w}");
+    }
+    for e in &st.encrypted {
+        eprintln!("aviso: {} é {} (criptografado): use --key-file para abrir", e.label, e.kind.label());
+    }
+    Ok(st)
 }
 
 #[derive(Subcommand)]
@@ -172,6 +238,8 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let key = cli.key_file.as_deref().map(read_key).transpose()?;
     let key = key.as_ref().map(|k| k.as_slice());
+    let oo =
+        OpenOpts { members: cli.members.clone(), raid: cli.raid.as_deref().map(parse_raid).transpose()?.flatten(), lv: cli.lv.clone() };
     match cli.cmd {
         Cmd::ListDisks { all } => {
             let disks: Vec<_> = list_disks()?.into_iter().filter(|d| all || !d.path.starts_with("/dev/loop")).collect();
@@ -247,13 +315,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if length > HEXDUMP_MAX {
                 return Err(format!("length máximo é {HEXDUMP_MAX} bytes").into());
             }
-            let src = open_source(&source, key)?;
+            let src = open_source(&oo, &source, key)?.src;
             let mut buf = vec![0u8; usize::try_from(length)?];
             let n = src.read_at(offset, &mut buf)?;
             print!("{}", hexdump(offset, buf.get(..n).unwrap_or_default()));
         }
         Cmd::Hash { source } => {
-            let src = open_source(&source, key)?;
+            let src = open_source(&oo, &source, key)?.src;
             let mut h = Sha256::new();
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             let mut off = 0u64;
@@ -273,7 +341,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{hex}  {}", src.info().path);
         }
         Cmd::Partitions { source } => {
-            let src = open_source(&source, key)?;
+            let src = open_source(&oo, &source, key)?.src;
             let t = rk_part::read_table(src.as_ref());
             println!("Esquema: {:?}  (setor {} bytes)", t.scheme, t.sector_size);
             for p in &t.partitions {
@@ -292,7 +360,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Scan { source, partition, deleted } => {
-            let src = open_source(&source, key)?;
+            let src = open_source(&oo, &source, key)?.src;
             for vol in volumes(&src, partition)? {
                 let (kind, res) = rk_fs::scan(&vol.src);
                 println!("== {}: {} ==", vol.label, kind.label());
@@ -321,7 +389,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Carve { source, out } => {
-            let fsrc = open_source(&source, key)?;
+            let fsrc = open_source(&oo, &source, key)?.src;
             let info = fsrc.info();
             let mut last = 0u64;
             let res = rk_carve::carve(fsrc.as_ref(), &rk_carve::CarveOptions::default(), |done, total| {
@@ -351,7 +419,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        Cmd::Deep { source, out } => deep(&source, out.as_deref(), key)?,
+        Cmd::Deep { source, out } => deep(&oo, &source, out.as_deref(), key)?,
         Cmd::Image { source, out, name } => {
             let src = AnySource::open(&source)?;
             let info = src.info();
@@ -378,15 +446,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Recover { source, out, partition, deleted } => {
             let out = std::fs::canonicalize(&out)?;
-            let src = open_source(&source, key)?;
+            let st = open_source(&oo, &source, key)?;
+            let src = st.src;
             let info = src.info();
+            let opts = rk_core::export::ExportOptions { owner: None, sources: st.members };
             let (mut ok, mut fail) = (0usize, 0usize);
             for vol in volumes(&src, partition)? {
                 let (_, res) = rk_fs::scan(&vol.src);
                 let Some(res) = res else { continue };
                 let ids: Vec<usize> =
                     res.entries.iter().filter(|e| !(e.is_dir || deleted && e.origin == Origin::Live)).map(|e| e.id).collect();
-                let rep = rk_core::export::export(&vol.src, &info, &res, &ids, &out)?;
+                let rep = rk_core::export::export_with(&vol.src, &info, &res, &ids, &out, &opts)?;
                 for (id, path, n) in &rep.exported {
                     let c = res.entries.get(*id).map(|e| e.confidence.label()).unwrap_or("");
                     println!("ok    {} ({}, {})", path.display(), human(*n), c);
@@ -458,7 +528,12 @@ fn hexdump(base: u64, data: &[u8]) -> String {
 }
 
 /// `rk deep`: usa o mesmo motor do app.
-fn deep(source: &std::path::Path, out: Option<&std::path::Path>, key: Option<&[u8]>) -> Result<(), Box<dyn std::error::Error>> {
+fn deep(
+    oo: &OpenOpts,
+    source: &std::path::Path,
+    out: Option<&std::path::Path>,
+    key: Option<&[u8]>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
     let engine = rk_engine::Engine::new(None);
     let check = |v: Value| -> Result<Value, Box<dyn std::error::Error>> {
@@ -468,13 +543,36 @@ fn deep(source: &std::path::Path, out: Option<&std::path::Path>, key: Option<&[u
             Err(v.get("error").and_then(Value::as_str).unwrap_or("erro").to_string().into())
         }
     };
-    let req = match key {
+    let mut paths = vec![json!(source.to_string_lossy())];
+    paths.extend(oo.members.iter().map(|m| if m.as_os_str() == "missing" { Value::Null } else { json!(m.to_string_lossy()) }));
+    let mut m = serde_json::Map::new();
+    m.insert("cmd".into(), json!("open"));
+    m.insert("paths".into(), json!(paths));
+    if let Some(k) = key {
         // A interface manda a senha como texto; aqui também.
-        Some(k) => json!({ "cmd": "open", "path": source.to_string_lossy(),
-            "key": std::str::from_utf8(k).map_err(|_| "a senha precisa ser texto UTF-8 em `deep`")? }),
-        None => json!({ "cmd": "open", "path": source.to_string_lossy() }),
-    };
-    let opened = check(engine.handle(&req))?;
+        m.insert("key".into(), json!(std::str::from_utf8(k).map_err(|_| "a senha precisa ser texto UTF-8 em `deep`")?));
+    }
+    if let Some(r) = &oo.raid {
+        m.insert("raid".into(), r.clone());
+    }
+    if let Some(l) = &oo.lv {
+        m.insert("lv".into(), json!(l));
+    }
+    let req = Value::Object(m);
+    let opened = engine.handle(&req);
+    if opened.get("code").and_then(Value::as_str) == Some("needs_lv") {
+        for l in opened.get("lvs").and_then(Value::as_array).into_iter().flatten() {
+            eprintln!("  {}  {}", field(l, "id").as_str().unwrap_or(""), field(l, "kind").as_str().unwrap_or(""));
+        }
+        return Err("escolha o volume lógico (LVM): use --lv vg/lv (ou --lv \"\" para ignorar o LVM)".into());
+    }
+    let opened = check(opened)?;
+    if let Some(r) = opened.get("raid").filter(|r| !r.is_null()) {
+        eprintln!("RAID: {} ({})", field(r, "desc").as_str().unwrap_or(""), field(r, "method").as_str().unwrap_or(""));
+    }
+    if let Some(l) = opened.get("lv").and_then(Value::as_str) {
+        eprintln!("LVM: volume lógico {l}");
+    }
     eprintln!("perfil de leitura: {}", field(&opened, "io_profile").as_str().unwrap_or("?"));
     for e in opened.get("encrypted").and_then(Value::as_array).into_iter().flatten() {
         eprintln!(

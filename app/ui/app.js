@@ -60,6 +60,7 @@ async function call(req) {
   if (!r || r.ok === false) {
     const e = new Error((r && r.error) || t("erro desconhecido"));
     e.code = (r && r.code) || "";
+    e.lvs = (r && r.lvs) || [];
     throw e;
   }
   return r;
@@ -94,6 +95,7 @@ async function loadDisks() {
   try {
     await ensureHelper(false);
     const r = await call({ cmd: "list_disks" });
+    S.disks = r.disks;
     list.replaceChildren();
     if (!r.disks.length) list.append(el("p", "muted", t("Nenhum disco encontrado.")));
     for (const d of r.disks) {
@@ -128,19 +130,24 @@ function step1Error(msg) {
 }
 
 async function openSource(path, needElevation) {
+  return openReq({ path }, needElevation);
+}
+
+/** Abre a fonte descrita em `base` ({path} ou {paths, raid}) e começa a varredura. */
+async function openReq(base, needElevation) {
   step1Error("");
   try {
     await ensureHelper(needElevation);
     let r;
     try {
-      r = await call({ cmd: "open", path });
+      r = await openWithLv(base);
     } catch (e) {
       if (!S.elevated && /permiss|denied|negad/i.test(e.message)) {
         await ensureHelper(true);
-        r = await call({ cmd: "open", path });
+        r = await openWithLv(base);
       } else throw e;
     }
-    r = await unlockIfEncrypted(r, path);
+    r = await unlockIfEncrypted(r, S.openBase);
     S.deep = $("opt-deep").checked;
     showScanScreen(r);
     await call({ cmd: "scan", deep: S.deep });
@@ -149,9 +156,26 @@ async function openSource(path, needElevation) {
   }
 }
 
-/** Volume criptografado (LUKS): pede a senha e reabre já decifrado. Sem senha, segue
- *  com os dados cifrados (só o carving roda, e quase nada aparece). */
-async function unlockIfEncrypted(r, path) {
+/** Abre; com LVM de vários volumes lógicos, pergunta qual. Guarda o pedido em S.openBase. */
+async function openWithLv(base) {
+  try {
+    const r = await call({ cmd: "open", ...base });
+    S.openBase = base;
+    return r;
+  } catch (e) {
+    if (e.code !== "needs_lv") throw e;
+    const lv = await lvBox(e.lvs);
+    if (lv === null) throw new Error(t("Abertura cancelada."));
+    const b2 = { ...base, lv };
+    const r = await call({ cmd: "open", ...b2 });
+    S.openBase = b2;
+    return r;
+  }
+}
+
+/** Volume criptografado (LUKS/BitLocker): pede a senha e reabre já decifrado. Sem senha,
+ *  segue com os dados cifrados (só o carving roda, e quase nada aparece). */
+async function unlockIfEncrypted(r, base) {
   const enc = (r.encrypted || [])[0];
   if (!enc) return r;
   let error = "";
@@ -163,11 +187,144 @@ async function unlockIfEncrypted(r, path) {
       return r;
     }
     try {
-      return await call({ cmd: "open", path, key, unlock_at: enc.start });
+      return await call({ cmd: "open", ...base, key, unlock_at: enc.start });
     } catch (e) {
       error = e.message;
     }
   }
+}
+
+/** Escolha do volume lógico do LVM; devolve "vg/lv", "" (sem LVM) ou null (cancelado). */
+function lvBox(lvs) {
+  return new Promise((res) => {
+    const box = el("div");
+    box.append(el("p", null, t("Este disco tem volumes lógicos do LVM. Escolha qual analisar.")));
+    const opts = [...lvs.map((l) => ({ id: l.id, text: `${l.id} · ${human(l.size)} · ${l.kind}` })),
+      { id: "", text: t("O disco em si, sem o LVM") }];
+    opts.forEach((o, i) => {
+      const lab = el("label", "check");
+      const r = el("input");
+      r.type = "radio"; r.name = "lv"; r.value = o.id; r.checked = i === 0;
+      lab.append(r, " ", o.text);
+      box.append(lab);
+    });
+    const cancel = el("button", "ghost", t("Cancelar"));
+    const row = el("div", "row gap");
+    row.append(cancel);
+    box.append(row);
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; $("modal").hidden = true; res(v); };
+    cancel.onclick = () => finish(null);
+    modal(t("Volume lógico (LVM)"), box).then(() => finish(box.querySelector("input[name=lv]:checked").value));
+    $("modal-ok").textContent = t("Abrir");
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
+}
+
+/** Vários discos: membros do RAID/LVM e, opcionalmente, os parâmetros do RAID. */
+async function raidOpen() {
+  step1Error("");
+  if (!S.disks) {
+    try { await ensureHelper(false); S.disks = (await call({ cmd: "list_disks" })).disks; } catch { S.disks = []; }
+  }
+  const members = []; // { path, label, disk } ou null (ausente)
+  const box = el("div");
+  box.append(el("p", null, t("Adicione os discos ou imagens do RAID ou do grupo LVM. Com superblocos do md (RAID do Linux) ou LVM, a ordem não importa; nos demais, use a ordem dos discos na controladora, ou deixe o MasterRecover deduzir.")));
+  const list = el("ol", "members");
+  const draw = () => {
+    list.replaceChildren();
+    if (!members.length) list.append(el("li", "muted", t("Nenhum membro ainda.")));
+    members.forEach((m, i) => {
+      const li = el("li");
+      li.append(m ? m.label : t("— membro ausente —"));
+      if (i > 0) {
+        const up = el("button", "ghost small", "↑");
+        up.title = t("Subir");
+        up.onclick = () => { [members[i - 1], members[i]] = [members[i], members[i - 1]]; draw(); };
+        li.append(" ", up);
+      }
+      const rm = el("button", "ghost small", "✕");
+      rm.title = t("Remover");
+      rm.onclick = () => { members.splice(i, 1); draw(); };
+      li.append(" ", rm);
+      list.append(li);
+    });
+  };
+  draw();
+  box.append(list);
+  const add = el("div", "row gap wrap");
+  const pick = el("select");
+  pick.setAttribute("aria-label", t("Disco"));
+  pick.append(new Option(t("Adicionar disco…"), ""));
+  for (const d of S.disks || []) pick.append(new Option(`${d.model || d.path} · ${d.path} · ${human(d.size)}`, d.path));
+  pick.onchange = () => {
+    const d = (S.disks || []).find((x) => x.path === pick.value);
+    if (d && !members.some((m) => m && m.path === d.path)) members.push({ path: d.path, label: `${d.model || d.path} (${d.path})`, disk: d });
+    pick.value = ""; draw();
+  };
+  const img = el("button", "ghost", t("Adicionar imagem…"));
+  img.onclick = async () => {
+    const p = await invoke("pick_file", { kind: "image", names: [t("Imagens de disco"), t("Todos os arquivos")] });
+    if (p && !members.some((m) => m && m.path === p)) { members.push({ path: p, label: p }); draw(); }
+  };
+  const miss = el("button", "ghost", t("Membro ausente"));
+  miss.title = t("Um disco do RAID que não está disponível (só com parâmetros informados)");
+  miss.onclick = () => { members.push(null); draw(); };
+  add.append(pick, img, miss);
+  box.append(add);
+  // Parâmetros.
+  const auto = el("label", "check"), manual = el("label", "check");
+  const ra = el("input"), rm = el("input");
+  ra.type = rm.type = "radio"; ra.name = rm.name = "raidmode"; ra.checked = true;
+  auto.append(ra, " ", t("Detectar automaticamente (superblocos md, LVM ou dedução)"));
+  manual.append(rm, " ", t("Informar os parâmetros do RAID"));
+  box.append(auto, manual);
+  const params = el("div", "row gap wrap");
+  const sel = (label, values) => {
+    const s = el("select");
+    s.setAttribute("aria-label", label);
+    for (const [v, text] of values) s.append(new Option(text, v));
+    return s;
+  };
+  const level = sel(t("Nível"), [["5", "RAID 5"], ["0", "RAID 0"], ["1", "RAID 1"], ["6", "RAID 6"], ["10", "RAID 10"], ["4", "RAID 4"], ["linear", t("Linear (JBOD)")]]);
+  const chunk = sel(t("Tamanho do bloco (chunk)"), ["4K", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M"].map((c) => [c, c]));
+  chunk.value = "64K";
+  const layout = sel(t("Distribuição da paridade"), [["ls", "left-symmetric"], ["la", "left-asymmetric"], ["rs", "right-symmetric"], ["ra", "right-asymmetric"], ["p0", t("paridade no primeiro")], ["pn", t("paridade no último")]]);
+  const offset = el("input");
+  offset.value = "0"; offset.size = 8;
+  offset.setAttribute("aria-label", t("Início dos dados em cada disco"));
+  offset.title = t("Início dos dados em cada disco (ex.: 0, 1M, 0x100000)");
+  params.append(level, chunk, layout, offset);
+  params.hidden = true;
+  ra.onchange = rm.onchange = () => { params.hidden = !rm.checked; };
+  box.append(params);
+  const err = el("p", "error");
+  err.hidden = true;
+  box.append(err);
+  const cancel = el("button", "ghost", t("Cancelar"));
+  const row = el("div", "row gap");
+  row.append(cancel);
+  box.append(row);
+  const chosen = await new Promise((res) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; $("modal").hidden = true; res(v); };
+    cancel.onclick = () => finish(null);
+    const ok = () => {
+      const present = members.filter(Boolean);
+      if (members.length < 2 || !present.length) { err.textContent = t("Adicione pelo menos dois membros."); err.hidden = false; reopen(); return; }
+      if (members.includes(null) && !rm.checked) { err.textContent = t("Membro ausente só com os parâmetros informados."); err.hidden = false; reopen(); return; }
+      const txt = offset.value.trim();
+      if (rm.checked && !/^(0x[0-9a-f]+|[0-9]+[km]?)$/i.test(txt)) { err.textContent = t("Offset inválido"); err.hidden = false; reopen(); return; }
+      const off = /^0x/i.test(txt) ? parseInt(txt.slice(2), 16) : txt;
+      const base = { paths: members.map((m) => (m ? m.path : null)) };
+      if (rm.checked) base.raid = { level: level.value, chunk: chunk.value, layout: layout.value, offsets: off };
+      finish({ base, elevate: present.some((m) => m.disk && !m.disk.readable) });
+    };
+    const reopen = () => { $("modal").hidden = false; $("modal-ok").onclick = ok; };
+    modal(t("Vários discos (RAID ou LVM)"), box);
+    $("modal-ok").onclick = ok;
+    $("modal-ok").textContent = t("Abrir");
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
+  if (chosen) await openReq(chosen.base, chosen.elevate);
 }
 
 /** Pede uma senha; devolve o texto ou null (cancelado). */
@@ -243,6 +400,11 @@ function showScanScreen(r) {
     w.append(el("div", "warn-box",
       t("Este é um SSD ou memória flash. Se o TRIM estiver ativo, o próprio disco pode ter apagado o conteúdo dos arquivos excluídos. Os nomes podem aparecer, mas o conteúdo pode vir zerado.")));
   }
+  if (r.raid) {
+    const how = { md: t("pelos superblocos md"), detectado: t("parâmetros deduzidos"), manual: t("parâmetros informados") }[r.raid.method] || r.raid.method;
+    w.append(el("p", "muted", t("RAID montado: {d} ({how})", { d: r.raid.desc, how })));
+  }
+  if (r.lv) w.append(el("p", "muted", t("Volume lógico (LVM): {lv}", { lv: r.lv })));
   for (const msg of r.warnings || []) w.append(el("div", "warn-box", msg));
   const h = r.health;
   if (h) {
@@ -865,7 +1027,8 @@ function bind() {
     if (p) openSource(p, false);
   };
   $("card-session").onclick = loadSession;
-  for (const id of ["card-image", "card-session"]) {
+  $("card-raid").onclick = raidOpen;
+  for (const id of ["card-image", "card-raid", "card-session"]) {
     $(id).onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $(id).click(); } };
   }
   $("btn-pause").onclick = async () => {

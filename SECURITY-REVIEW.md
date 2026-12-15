@@ -596,3 +596,37 @@ leitura adiante, modo avançado), com foco em entradas hostis e custo.
   hostil). Esse custo só existe quando o usuário digita uma senha para esse volume.
 - HFS+ e BitLocker não foram testados com discos reais do macOS e do Windows: só com
   imagens públicas e as geradas aqui.
+
+## RAID e LVM virtuais (2026-12-15)
+
+Parsers novos de superbloco md e de metadados LVM2, dedução de parâmetros e montagem do
+volume em memória (`rk-raid`).
+
+**Problemas achados na revisão e corrigidos:**
+- LVM: a montagem limitava a profundidade dos volumes internos (4), mas não o total.
+  Listas de 64 imagens que apontam umas para as outras dariam 64^4 montagens e travariam o
+  app. Agora há um teto de 1 024 montagens por volume aberto. Teste `lvm_fanout_is_bounded`.
+- LVM: `início + tamanho` de um segmento podia passar de 64 bits. Agora é recusado, e o
+  volume tem teto de 8 EiB (limite do LVM2).
+- md: RAID 6 declarado com 1 disco causava subtração abaixo de zero. Teste
+  `raid6_with_one_disk_is_rejected`.
+- O relatório era gravado sem conferir se o destino estava no disco de origem. Agora
+  relatório, sessão e recuperação usam a mesma checagem (`check_destinations`), contra
+  **todos** os discos do conjunto.
+
+**Limites:** 64 membros; faixa de 512 bytes a 64 MiB, múltipla de 512; texto do LVM até
+4 MiB, 16 níveis e 200 mil elementos; 65 536 segmentos por volume; dedução com 2 a 6 discos.
+CRC do rótulo, do cabeçalho e do texto do LVM, e a soma do superbloco md, são conferidos.
+
+**Somente leitura:** os volumes montados implementam só `BlockSource`, sem método de
+escrita. `measure_raid.sh` confere o SHA-256 de todos os membros antes e depois.
+
+**Fuzzing** (`fuzz_meta.rs`): as somas de verificação são refeitas depois de cada mutação,
+para o dado hostil chegar à montagem. 60 mil superblocos md (0.90, 1.0 e 1.2) e 30 mil
+textos LVM mutados, com leitura do volume quando ele monta: nenhum pânico nem travamento. O
+fuzzing de IPC ganhou os campos `paths`, `raid` e `lv`.
+
+**Riscos residuais:**
+- Os conjuntos md foram gerados por script, conferido com o código do kernel (ordem da
+  síndrome Q, layouts). Não houve teste com arrays do `mdadm` nem de controladoras.
+- O `data_offset` do dm-raid só tem teste sintético.

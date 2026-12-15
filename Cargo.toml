@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rk-block", "crates/rk-core", "crates/rk-part", "crates/rk-fs", "crates/rk-carve", "crates/rk-crypt", "crates/rk-engine", "crates/rk-cli", "app/src-tauri"]
+members = ["crates/rk-block", "crates/rk-core", "crates/rk-part", "crates/rk-fs", "crates/rk-carve", "crates/rk-crypt", "crates/rk-raid", "crates/rk-engine", "crates/rk-cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,6 +43,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.rk-carve]
 opt-level = 2
+[profile.dev.package.rk-raid]
+opt-level = 3
+
 [profile.dev.package.rk-crypt]
 opt-level = 3
 # Derivação de chave e AES lentos demais sem otimização (testes com LUKS).

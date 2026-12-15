@@ -1,0 +1,15 @@
+[package]
+name = "rk-raid"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rk-block = { path = "../rk-block" }
+rk-part = { path = "../rk-part" }
+crc32fast = "1"

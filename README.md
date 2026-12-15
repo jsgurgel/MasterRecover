@@ -29,6 +29,8 @@ cargo test --workspace
 ./testdata/gen_luks.sh             # LUKS1/LUKS2 com excluídos (cryptsetup em modo offline, sem root)
 ./testdata/measure_luks.sh         # excluídos de dentro dos volumes LUKS, com a senha
 ./testdata/get_bitlocker.sh        # baixa imagens BitLocker reais (Windows 7/8/10) do projeto BitCracker
+python3 -I testdata/gen_raid.py    # conjuntos RAID 0/1/4/5/6/10, linear e LVM (com e sem metadados)
+./testdata/measure_raid.sh         # volume montado idêntico à origem, inclusive com discos faltando
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -62,7 +64,12 @@ rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
 rk image <fonte> --out <pasta> [--name N]     # copia para N.img + N.map (setores ruins tolerados; retoma)
 rk scan <fonte> --key-file <arquivo>          # LUKS/BitLocker: analisa os dados decifrados (`-` lê a senha da entrada)
+rk scan <disco1> --member <disco2> --member <disco3>   # RAID: md reconhecido, ou parâmetros deduzidos
+rk scan <disco1> --member missing --member <disco3> --raid 5,64K,ls   # RAID informado, com um disco ausente
+rk scan <disco> --lv <grupo>/<volume>         # volume lógico do LVM
 ```
+
+`--member`, `--raid` e `--lv` valem em todos os comandos que leem uma fonte.
 
 Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
 
@@ -237,8 +244,8 @@ Medido com volumes criados pelo cryptsetup (`gen_luks.sh`: LUKS2 com PBKDF2 e co
 setor de 4096, LUKS2 AES-128, LUKS1 XTS e LUKS1 CBC-ESSIV, e um disco GPT com o LUKS na
 partição 1): os dados decifrados são idênticos byte a byte à imagem original, e os
 excluídos voltam 11/11 em cada um (ext4, Btrfs, NTFS, exFAT e FAT32 dentro do LUKS).
-Ficam de fora: reencriptação em andamento, cifras que não sejam AES, tokens (TPM/FIDO2) e
-LVM dentro do LUKS.
+Ficam de fora: reencriptação em andamento, cifras que não sejam AES e tokens
+(TPM/FIDO2).
 
 **BitLocker** (Windows 7 em diante, inclusive BitLocker To Go em pendrives) abre com a
 senha ou com a chave de recuperação de 48 dígitos, digitadas no mesmo campo. Com a
@@ -252,6 +259,47 @@ Testado com as cinco imagens públicas do projeto BitCracker (`get_bitlocker.sh`
 longa), todas abrem com a senha e decifram em FAT32/NTFS válidos; a chave de recuperação
 publicada abre a do Windows 10. Ficam de fora: BitLocker do Vista, TPM e chave de
 inicialização (.BEK). As **Volume Shadow Copies** ainda não são lidas.
+
+## RAID e LVM
+
+O app monta o volume em memória a partir dos discos (ou imagens) de um conjunto e trabalha
+sobre ele como se fosse um disco só. Nada é gravado nos discos e nada é montado no sistema,
+por isso funciona igual no Windows e no Linux. Na tela inicial, **Vários discos (RAID ou LVM)** escolhe os
+discos, marca os ausentes e define a ordem. Há três caminhos:
+
+- **RAID por software do Linux (md)**: os superblocos (0.90, 1.0, 1.1 e 1.2) informam tudo.
+  A ordem em que os discos são escolhidos não importa, e um disco desatualizado fica de
+  fora quando os outros bastam.
+- **Sem metadados** (controladora de hardware, superbloco apagado): com 2 a 6 discos, o app
+  deduz nível (0, 1, 4, 5, 6 ou 10), tamanho da faixa, ordem dos discos e rotação da
+  paridade. Ele testa as combinações e fica com a que faz o sistema de arquivos conferir
+  (registros da MFT, pastas, FATs, superblocos reserva, começo dos arquivos). Se duas
+  empatarem, avisa. É preciso ter todos os discos.
+- **Manual**: nível, faixa, rotação e início dos dados informados pelo usuário.
+
+Com disco faltando, o conteúdo é recalculado: um disco no RAID 4 e 5, até dois no RAID 6, e
+pelas cópias no RAID 1 e 10. O que não dá para recalcular é lido como zeros, com aviso.
+
+No **LVM**, o app lista os volumes lógicos e abre o escolhido: lineares, em faixas,
+espelhados e RAID, com um ou vários discos, também dentro de LUKS ou de um RAID md.
+
+A recuperação, o relatório e a sessão são recusados se o destino estiver em **qualquer** dos
+discos do conjunto.
+
+| Cenário (`measure_raid.sh`) | Volume idêntico à origem |
+|---|---|
+| md 0.90, 1.0 e 1.2, com RAID 0/1/4/5/6/10 e linear | 10/10 |
+| Parâmetros deduzidos (RAID 0, 5, 6 e 10) | 6/6 |
+| RAID 6 sem dois discos | 14/14 |
+| LVM linear, em faixas e RAID 5 | 3/3 |
+| LVM real, criado pelo LVM2 (`lvm.raw` do dfvfs) | 2/2 |
+
+De um RAID 5 sem um disco, os excluídos voltam 11/11 com hash idêntico.
+
+Os conjuntos md foram gerados pelos scripts deste repositório, seguindo o formato do kernel;
+**falta medir com arrays criados pelo `mdadm` e por controladoras reais**. Ficam de fora:
+Storage Spaces e discos dinâmicos do Windows, RAID 10 "far" e "offset", o trecho final de
+md RAID 0 com discos de tamanhos diferentes (há aviso), e volumes LVM thin, cache, snapshot e VDO.
 
 ## Modo avançado
 
@@ -300,6 +348,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs e HFS+.
 - `crates/rk-carve`: carving com validação estrutural.
 - `crates/rk-crypt`: volumes LUKS1/LUKS2 e BitLocker abertos com a senha (decifra na leitura).
+- `crates/rk-raid`: RAID (md, deduzido ou informado) e LVM montados em memória.
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
 - `.github/workflows/ci.yml`: clippy com lints de segurança, testes em Linux e Windows, checagem de imagens, cargo-deny e cargo-audit.

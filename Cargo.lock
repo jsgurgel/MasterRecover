@@ -2986,6 +2986,7 @@ dependencies = [
  "rk-crypt",
  "rk-fs",
  "rk-part",
+ "rk-raid",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3009,6 +3010,15 @@ dependencies = [
  "crc32fast",
  "rk-block",
  "rk-core",
+]
+
+[[package]]
+name = "rk-raid"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "rk-block",
+ "rk-part",
 ]
 
 [[package]]

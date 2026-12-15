@@ -14,9 +14,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod advanced;
+pub mod stack;
 
 use base64::Engine as _;
-use rk_block::{AnySource, BlockSource, Owner, SourceInfo};
+use rk_block::{BlockSource, Owner, SourceInfo};
 use rk_core::export::{export_with, ExportOptions};
 use rk_core::{Entry, Origin, ScanResult, SubSource};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,15 @@ pub struct Session {
     /// os dados decifrados dele. A senha nunca é gravada.
     #[serde(default)]
     pub unlocked: Option<u64>,
+    /// Vários discos (RAID/LVM): os caminhos na ordem da montagem ("" = ausente).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    /// Parâmetros do RAID montado (para reabrir igual, sem deduzir de novo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raid: Option<Value>,
+    /// Volume lógico "vg/lv" aberto ("" = LVM ignorado).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lv: Option<String>,
 }
 
 /// Volume criptografado achado na fonte (disco inteiro ou partição).
@@ -191,6 +201,12 @@ pub struct Opened {
     pub path: PathBuf,
     pub src: Arc<dyn BlockSource>,
     pub info: SourceInfo,
+    /// Discos/imagens físicos por trás da fonte (membros de RAID, PVs).
+    pub members: Vec<SourceInfo>,
+}
+
+fn lvs_json(l: &[rk_raid::lvm::LvInfo]) -> Value {
+    l.iter().map(|x| json!({ "id": format!("{}/{}", x.vg, x.name), "vg": x.vg, "name": x.name, "size": x.size, "kind": x.kind })).collect()
 }
 
 #[derive(Default)]
@@ -373,51 +389,41 @@ impl Engine {
     }
 
     fn open(&self, req: &Value) -> Value {
-        let Some(path) = s_str(req, "path") else { return err("caminho ausente") };
+        // Vários discos (RAID/LVM) em "paths" (null ou "" = membro ausente) ou um em "path".
+        let paths: Vec<Option<String>> = match req.get("paths").and_then(Value::as_array) {
+            Some(a) => a.iter().map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from)).collect(),
+            None => match s_str(req, "path") {
+                Some(p) => vec![Some(p.to_string())],
+                None => return err("caminho ausente"),
+            },
+        };
         let mut st = self.lock();
         if st.scanning {
             return err("há uma varredura em andamento");
         }
-        let fsrc = match AnySource::open(Path::new(path)) {
-            Ok(s) => s,
-            Err(e) => return err(format!("não foi possível abrir: {e}")),
-        };
-        let info = fsrc.info();
-        // Elevado: só discos. Imagens são abertas sem privilégios (o usuário precisa conseguir lê-las).
-        if self.owner.is_some() && info.kind != rk_block::SourceKind::BlockDevice {
-            return err("no modo administrador só discos podem ser abertos; abra imagens sem elevação");
-        }
-        let health = fsrc.health();
-        let mut src: Arc<dyn BlockSource> = Arc::new(fsrc);
-        // Volume criptografado: com a senha, tudo daqui em diante lê os dados decifrados.
         let key = req.get("key").and_then(Value::as_str).map(|k| zeroize::Zeroizing::new(k.as_bytes().to_vec()));
-        let mut unlocked = None;
-        let mut encrypted = Vec::new();
-        match key {
-            Some(k) => {
-                let at = req.get("unlock_at").and_then(Value::as_u64);
-                match unlock_source(&src, &k, at) {
-                    Ok((s, start)) => {
-                        src = s;
-                        unlocked = Some(start);
-                    }
-                    Err(e) => return err(format!("não foi possível desbloquear: {e}")),
+        let spec = stack::Spec {
+            paths,
+            raid: req.get("raid").filter(|v| v.is_object()),
+            lv: req.get("lv").and_then(Value::as_str).map(String::from),
+            key: key.as_ref().map(|k| k.as_slice()),
+            unlock_at: req.get("unlock_at").and_then(Value::as_u64),
+            block_only: self.owner.is_some(),
+        };
+        let o = match stack::open(&spec) {
+            Ok(o) => o,
+            Err(f) => {
+                let mut v = err(f.error);
+                if let (Some(c), Some(m)) = (f.code, v.as_object_mut()) {
+                    m.insert("code".into(), json!(c));
+                    m.insert("lvs".into(), lvs_json(&f.lvs));
                 }
+                return v;
             }
-            None => {
-                encrypted = encrypted_volumes(&src);
-                // BitLocker com a proteção suspensa: a chave está em claro, abre sem senha.
-                // (Um valor que não é texto não passa pela derivação de senha: é rápido.)
-                if let Some(v) = encrypted.iter().find(|v| v.kind == rk_crypt::Kind::BitLocker) {
-                    if let Ok((s, start)) = unlock_source(&src, &[0xFF], Some(v.start)) {
-                        src = s;
-                        unlocked = Some(start);
-                        encrypted.clear();
-                    }
-                }
-            }
-        }
-        let info = if unlocked.is_some() { src.info() } else { info };
+        };
+        let src = o.src;
+        let info = o.info;
+        let unlocked = o.unlocked;
         let table = rk_part::read_table(src.as_ref());
         let mut volumes = Vec::new();
         if table.partitions.is_empty() {
@@ -438,29 +444,35 @@ impl Engine {
             };
             volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None, rebuilt: false, lost: false });
         }
+        let several = o.reopen_paths.len() > 1;
         let session = Session {
             version: SESSION_VERSION,
-            source_path: info.path.clone(),
+            source_path: o.reopen_paths.first().cloned().flatten().unwrap_or_default(),
             source_len: info.len_bytes,
             fingerprint: fingerprint(src.as_ref()),
             volumes,
             carve: None,
             unlocked,
+            members: if several { o.reopen_paths.iter().map(|p| p.clone().unwrap_or_default()).collect() } else { Vec::new() },
+            raid: o.reopen_raid.clone(),
+            lv: o.lv.clone(),
         };
-        let mut warnings = table.warnings.clone();
-        if unlocked.is_some() && req.get("key").is_none() {
-            warnings.push("volume BitLocker com a proteção suspensa: aberto sem senha".to_string());
-        }
+        let mut warnings = o.warnings;
+        warnings.extend(table.warnings.iter().cloned());
         let resp = json!({
             "io_profile": rk_block::readahead::profile_for(&info).name,
             "unlocked": unlocked,
-            "encrypted": encrypted.iter().map(|e| json!({ "start": e.start, "size": e.len, "kind": e.kind.label(), "label": e.label })).collect::<Vec<_>>(),
+            "encrypted": o.encrypted.iter().map(|e| json!({ "start": e.start, "size": e.len, "kind": e.kind.label(), "label": e.label })).collect::<Vec<_>>(),
             "ok": true,
             "source": { "path": info.path, "size": info.len_bytes, "kind": format!("{:?}", info.kind),
                         "rotational": info.rotational, "model": info.model },
+            "raid": o.raid,
+            "lv": o.lv,
+            "lvs": lvs_json(&o.lvs),
+            "members": o.reopen_paths,
             "scheme": format!("{:?}", table.scheme),
             "warnings": warnings,
-            "health": health.map(|h| json!({
+            "health": o.health.map(|h| json!({
                 "protocol": h.protocol, "failing": h.failing, "power_on_hours": h.power_on_hours,
                 "temperature_c": h.temperature_c, "reallocated": h.reallocated, "pending": h.pending,
                 "uncorrectable": h.uncorrectable, "media_errors": h.media_errors, "percent_used": h.percent_used,
@@ -468,7 +480,7 @@ impl Engine {
             })),
             "volumes": session.volumes.iter().map(|v| json!({ "label": v.label, "size": v.len })).collect::<Vec<_>>(),
         });
-        st.opened = Some(Opened { path: PathBuf::from(path), src, info });
+        st.opened = Some(Opened { path: PathBuf::from(&session.source_path), src, info, members: o.members });
         st.session = Some(session);
         resp
     }
@@ -735,7 +747,7 @@ impl Engine {
             };
             groups.entry(key).or_insert((id, Vec::new())).1.push(i);
         }
-        let opts = ExportOptions { owner: self.owner.clone() };
+        let opts = ExportOptions { owner: self.owner.clone(), sources: o.members.clone() };
         let (mut ok, mut failed) = (0usize, Vec::new());
         let mut bytes = 0u64;
         for (_, (g, list)) in groups {
@@ -764,6 +776,10 @@ impl Engine {
             return err(e);
         }
         let (Some(o), Some(s)) = (st.opened.as_ref(), st.session.as_ref()) else { return err("nenhuma fonte aberta") };
+        // O relatório também é escrita: nunca no disco de origem.
+        if let Err(e) = rk_core::export::check_destinations(&o.info, &o.members, &dest) {
+            return err(e.to_string());
+        }
         let csv = s_str(req, "format") == Some("csv");
         let keep = entry_filter(req);
         let mut rows = Vec::new();
@@ -818,7 +834,7 @@ impl Engine {
             rk_core::report::utc(now).replace([' ', ':'], "-"),
             if csv { "csv" } else { "html" }
         );
-        match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone() }) {
+        match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone(), sources: Vec::new() }) {
             Ok(p) => json!({ "ok": true, "path": display_path(&p), "rows": rows.len() }),
             Err(e) => err(e.to_string()),
         }
@@ -832,7 +848,7 @@ impl Engine {
         let path = PathBuf::from(path);
         // A sessão também é "escrita": nunca no disco de origem.
         let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else { return err("caminho inválido") };
-        if let Err(e) = rk_core::export::check_destination(&o.info, parent) {
+        if let Err(e) = rk_core::export::check_destinations(&o.info, &o.members, parent) {
             return err(e.to_string());
         }
         let parent = match std::fs::canonicalize(parent) {
@@ -900,14 +916,29 @@ impl Engine {
             return err("versão de sessão não suportada");
         }
         // Reabre a mesma fonte e confere a identidade antes de confiar nos offsets.
-        let req_open = match (s.unlocked, req.get("key").and_then(Value::as_str)) {
-            (Some(at), Some(k)) => json!({ "path": s.source_path, "key": k, "unlock_at": at }),
+        let mut req_open = serde_json::Map::new();
+        if s.members.is_empty() {
+            req_open.insert("path".into(), json!(s.source_path));
+        } else {
+            req_open.insert("paths".into(), json!(s.members));
+        }
+        if let Some(r) = &s.raid {
+            req_open.insert("raid".into(), r.clone());
+        }
+        // Sem LV gravado: não abre LVM (a sessão foi feita sobre o disco).
+        req_open.insert("lv".into(), json!(s.lv.clone().unwrap_or_default()));
+        match (s.unlocked, req.get("key").and_then(Value::as_str)) {
+            (Some(at), Some(k)) => {
+                req_open.insert("key".into(), json!(k));
+                req_open.insert("unlock_at".into(), json!(at));
+            }
             (Some(_), None) => {
                 return json!({ "ok": false, "code": "needs_key",
                                "error": "esta sessão é de um volume criptografado: informe a senha" });
             }
-            (None, _) => json!({ "path": s.source_path }),
-        };
+            (None, _) => {}
+        }
+        let req_open = Value::Object(req_open);
         let opened = self.open(&req_open);
         if opened.get("ok") != Some(&json!(true)) {
             return opened;

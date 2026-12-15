@@ -101,6 +101,17 @@ pub fn check_destination(source: &SourceInfo, dest: &Path) -> Result<(), ExportE
     platform::check_not_same_disk(source, dest)
 }
 
+/// Confere o destino contra as fontes físicas (`sources`) ou, sem elas, contra `source`.
+pub fn check_destinations(source: &SourceInfo, sources: &[SourceInfo], dest: &Path) -> Result<(), ExportError> {
+    if sources.is_empty() {
+        return check_destination(source, dest);
+    }
+    for s in sources {
+        check_destination(s, dest)?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 mod platform {
     use super::*;
@@ -185,6 +196,10 @@ pub struct ExportOptions {
     /// Se o processo roda elevado em nome de um usuário (pkexec/sudo no Linux, UAC no
     /// Windows), os arquivos e pastas criados passam a pertencer a ele (sem seguir links).
     pub owner: Option<rk_block::Owner>,
+    /// Fontes físicas por trás de um volume virtual (membros de RAID, PVs do LVM, o disco
+    /// de um volume decifrado). Com a lista preenchida, o destino é conferido contra cada
+    /// uma delas, e não contra a descrição do volume virtual.
+    pub sources: Vec<SourceInfo>,
 }
 
 pub(crate) fn give_to_owner(p: &Path, opts: &ExportOptions) -> Result<(), ExportError> {
@@ -262,7 +277,7 @@ pub fn export_with(
     dest_root: &Path,
     opts: &ExportOptions,
 ) -> Result<ExportReport, ExportError> {
-    check_destination(source_info, dest_root)?;
+    check_destinations(source_info, &opts.sources, dest_root)?;
     let mut report = ExportReport::default();
     for &id in ids {
         let Some(entry) = result.entries.get(id) else { continue };
