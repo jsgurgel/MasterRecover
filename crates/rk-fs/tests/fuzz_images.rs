@@ -93,6 +93,9 @@ fn mutated_images_never_panic_or_hang() {
         "fmt_exfat_exfat.img",
         "fmt_fat32_exfat.img",
         "lost_gpt.img",
+        "xfs_delete.img",
+        "xfshard_v5.img",
+        "xfshard_v4.img",
     ] {
         let p = dir.join(name);
         let Ok(data) = std::fs::read(&p) else {
@@ -109,6 +112,15 @@ fn mutated_images_never_panic_or_hang() {
         let len = base.len() as u64;
         // Metadados ficam no começo (boot, FAT, MFT, diretórios): mira os primeiros 8 MiB.
         let hot = len.min(8 << 20);
+        // XFS: metadados em cada grupo de alocação, inodes espalhados e o log no meio.
+        let xfs_log = (name.starts_with("xfs") && base.len() > 128).then(|| {
+            let be32 = |o: usize| u32::from_be_bytes(base[o..o + 4].try_into().unwrap()) as u64;
+            let bs = be32(4);
+            let logstart = u64::from_be_bytes(base[48..56].try_into().unwrap());
+            let (agblocks, agblklog) = (be32(84), u32::from(base[124]));
+            let fsb = ((logstart >> agblklog) * agblocks + (logstart & ((1 << agblklog) - 1))) * bs;
+            (fsb, (be32(96) * bs).min(len - fsb.min(len)).max(1))
+        });
         let mut slowest = (Duration::ZERO, 0usize);
         for it in 0..iters {
             let mut patch = HashMap::new();
@@ -117,7 +129,9 @@ fn mutated_images_never_panic_or_hang() {
                 // ext: o journal e as tabelas ficam espalhados; metade das vezes mira o volume todo.
                 let off = if it % 4 == 0 {
                     rng.next() % 4096
-                } else if name.starts_with("ext") && it % 2 == 1 {
+                } else if let (Some((at, n)), 1) = (xfs_log, it % 4) {
+                    at + rng.next() % n
+                } else if (name.starts_with("ext") || name.starts_with("xfs")) && it % 2 == 1 {
                     rng.next() % len
                 } else {
                     rng.next() % hot

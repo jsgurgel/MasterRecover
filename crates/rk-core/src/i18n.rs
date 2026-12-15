@@ -258,6 +258,21 @@ const TABLE: &[(&str, &str, &str)] = &[
         "journal not used ({0}): deleted files may appear without content",
         "journal no usado ({0}): los eliminados pueden aparecer sin contenido",
     ),
+    (
+        "o volume XFS é maior que a fonte: parte do conteúdo pode faltar",
+        "the XFS volume is larger than the source: some content may be missing",
+        "el volumen XFS es mayor que el origen: puede faltar parte del contenido",
+    ),
+    (
+        "log do XFS não lido: excluídos só pelas sobras nas pastas, sem conteúdo",
+        "XFS log not read: deleted files only from directory leftovers, without content",
+        "registro de XFS no leído: eliminados solo por los restos de los directorios, sin contenido",
+    ),
+    (
+        "{} arquivo(s) excluído(s) do XFS sem cópia no log: aparecem só com o nome (use a varredura profunda)",
+        "{0} deleted XFS file(s) without a copy in the log: shown by name only (use the deep scan)",
+        "{0} archivo(s) eliminado(s) de XFS sin copia en el registro: aparecen solo con el nombre (use el análisis profundo)",
+    ),
     ("bitmap de alocação do exFAT ilegível", "unreadable exFAT allocation bitmap", "bitmap de asignación de exFAT ilegible"),
     (
         "diretório exFAT no cluster {} com cadeia inválida",

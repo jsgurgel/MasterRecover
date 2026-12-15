@@ -401,3 +401,23 @@ Revisão de tudo o que entrou na Fase 2, com foco em entradas hostis (disco, ima
 
 **Limites conhecidos:** PST, $UsnJrnl e SMART foram testados só com dados sintéticos; a
 leitura SMART em disco real exige root/admin e não foi feita.
+
+## XFS (2026-12-15)
+
+- Superbloco validado antes de tudo (tamanho de bloco e de inode potências de 2 coerentes,
+  grupos que cobrem o volume, versão 4 ou 5). Endereços de bloco e de inode passam por
+  `fsb_off`/`ino_off`, que recusam grupo ou bloco fora da geometria.
+- Inode v5: o número gravado no próprio inode tem de bater com o pedido (descarta lixo).
+- Árvore B+ de extents: profundidade até 8, nível de cada bloco conferido, teto de 1 milhão
+  de extents por arquivo e de 1 milhão de blocos lidos por varredura.
+- Pastas: no máximo 256 MiB lidos por pasta; ciclos (pasta que contém um ancestral) e
+  profundidade acima de 4096 são ignorados. Nomes vazios, com `/` ou NUL são descartados.
+  Sobras de excluídos só valem quando a tag de fim de entrada confere com a posição.
+- Log: lido em blocos de 8 MiB, no máximo 2 GiB; registro de até 2 MiB, com o carimbo de
+  ciclo de cada setor conferido (registro rasgado é descartado); até 100 000 operações por
+  registro e 100 000 transações abertas; região continuada de até 4 MiB; cópias de blocos
+  com teto de 256 MiB; no máximo 2 milhões de inodes e 5 milhões de nomes guardados.
+- Pastas excluídas que formam ciclo entre si vão para "[Órfãos]".
+- Fuzzing: 3 imagens XFS (v5, v4, pasta grande e árvore B+), com mutações no início, no
+  volume todo e dentro do log: 6 000 execuções sem pânico, a mais lenta 37 ms.
+- Somente leitura: as imagens XFS entram no `check_readonly.sh` (SHA-256 igual antes e depois).

@@ -7,6 +7,7 @@
 pub mod ext;
 pub mod fat;
 pub mod ntfs;
+pub mod xfs;
 
 use rk_block::BlockSource;
 use rk_core::ScanResult;
@@ -22,6 +23,7 @@ pub enum FsKind {
     Ext2,
     Ext3,
     Ext4,
+    Xfs,
     Unknown,
 }
 
@@ -36,6 +38,7 @@ impl FsKind {
             FsKind::Ext2 => "ext2",
             FsKind::Ext3 => "ext3",
             FsKind::Ext4 => "ext4",
+            FsKind::Xfs => "XFS",
             FsKind::Unknown => "desconhecido",
         }
     }
@@ -59,6 +62,9 @@ pub fn detect(src: &dyn BlockSource) -> FsKind {
         Some(12) => return FsKind::Fat12,
         Some(16) => return FsKind::Fat16,
         _ => {}
+    }
+    if xfs::detect(src) {
+        return FsKind::Xfs;
     }
     match ext::detect(src) {
         Some(ext::ExtVersion::Ext2) => FsKind::Ext2,
@@ -95,6 +101,9 @@ pub fn volume_at(b: &[u8]) -> Option<(FsKind, u64)> {
             return Some((kind, fat::fat1x_len(b)?));
         }
     }
+    if b.get(0..4) == Some(&b"XFSB"[..]) {
+        return Some((FsKind::Xfs, xfs::volume_len(b)?));
+    }
     let sb = b.get(1024..2048)?;
     let len = ext::primary_super_len(sb)?;
     let compat = rk_core::bytes::u32_at(sb, 0x5C)?;
@@ -119,7 +128,7 @@ pub fn find_volumes(buf: &[u8], base: u64, out: &mut Vec<u64>) {
             return;
         }
         let boot = b.get(510..512) == Some(&[0x55, 0xAA][..]) || b.get(3..11) == Some(&b"NTFS    "[..]);
-        let ext = b.get(1080..1082) == Some(&[0x53, 0xEF][..]);
+        let ext = b.get(1080..1082) == Some(&[0x53, 0xEF][..]) || b.get(0..4) == Some(&b"XFSB"[..]);
         if (boot || ext) && volume_at(b).is_some() {
             out.push(base.saturating_add(i as u64));
         }
@@ -199,6 +208,7 @@ pub fn scan(src: &dyn BlockSource) -> (FsKind, Option<ScanResult>) {
         FsKind::Exfat => fat::scan_exfat(src),
         FsKind::Fat16 | FsKind::Fat12 => fat::scan_fat1x(src),
         FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => ext::scan(src),
+        FsKind::Xfs => xfs::scan(src),
         _ => None,
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {

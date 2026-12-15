@@ -21,6 +21,8 @@ cargo test --workspace
 ./testdata/gen_lostparts.sh        # disco com 4 partições e a tabela de partições apagada
 ./testdata/gen_containers.sh       # a mesma imagem em VHDX (dinâmico/fixo) e E01 (zlib/segmentos)
 ./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash (formatados e partições perdidas)
+./testdata/gen_fs3.sh              # XFS e Btrfs com exclusões feitas pelo kernel (udisks, sem root)
+./testdata/measure_xfs_hard.sh     # XFS v5 e v4: pasta com 600 arquivos e arquivo com 300 extents
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -48,7 +50,7 @@ rk info <disco-ou-imagem>                     # tamanho, setor, modelo, tipo de 
 rk hexdump <fonte> -o 0x1BE -l 64             # bytes em hexadecimal (máx. 16 MiB)
 rk hash <fonte>                               # SHA-256 da fonte inteira
 rk partitions <fonte>                         # tabela MBR/GPT
-rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT32, exFAT)
+rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT, exFAT, ext, XFS)
 rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
@@ -166,10 +168,21 @@ registradas nele cujos arquivos já não estão na MFT aparecem em "[Histórico 
 Elas vêm com nome, pasta de origem e data. Não há conteúdo localizável, e a exportação
 desses itens falha com uma mensagem clara em vez de gerar um arquivo vazio.
 
+## XFS
+
+Lê XFS v4 e v5: pastas em todos os formatos (local, block, leaf, node) e arquivos com lista
+de extents ou árvore B+. O Linux atual zera o inode de um arquivo excluído e compacta as
+pastas pequenas, então os excluídos vêm do **log** do XFS (cópias de inodes, da árvore de
+extents e de blocos de pasta de antes da exclusão) e das **sobras nas pastas grandes**
+(nome e número do inode ficam no espaço livre). Resultados com exclusões feitas pelo kernel:
+11/11 no corpus padrão e 301/301 (v5 e v4) com 300 excluídos numa pasta grande e um
+arquivo de 300 extents, todos com hash idêntico. Se o log já foi reaproveitado, o arquivo
+aparece só com o nome, e o conteúdo fica para a varredura por assinatura.
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de
-volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, e superbloco primário do ext2/3/4.
+volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, superbloco primário do ext2/3/4 e do XFS.
 Cada volume achado fora dos volumes já reconhecidos é analisado como uma partição comum e
 aparece como "Partição perdida (início em N MiB)". Ficam de fora as cópias de segurança do
 boot (no fim do NTFS e no setor 6 do FAT32) e volumes dentro de outros, como uma imagem de
@@ -181,7 +194,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-block`: `BlockSource` (trait sem escrita), `FileSource` (imagens e discos, Linux e Windows), `CachedSource` (LRU) e enumeração de discos.
 - `crates/rk-core`: modelo de resultados, janela de partição, leitura de conteúdo e exportação segura.
 - `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
-- `crates/rk-fs`: NTFS, FAT32 e exFAT.
+- `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4 e XFS.
 - `crates/rk-carve`: carving com validação estrutural.
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
