@@ -475,6 +475,7 @@ fn deep(source: &std::path::Path, out: Option<&std::path::Path>, key: Option<&[u
         None => json!({ "cmd": "open", "path": source.to_string_lossy() }),
     };
     let opened = check(engine.handle(&req))?;
+    eprintln!("perfil de leitura: {}", field(&opened, "io_profile").as_str().unwrap_or("?"));
     for e in opened.get("encrypted").and_then(Value::as_array).into_iter().flatten() {
         eprintln!(
             "aviso: {} é {} (criptografado): use --key-file para abrir",

@@ -203,6 +203,8 @@ const DICT = {
   "{label} está criptografado ({kind}). Digite a senha (no BitLocker também serve a chave de recuperação de 48 dígitos) para analisar o conteúdo. Ela não é gravada em lugar nenhum.": ["{label} is encrypted ({kind}). Type the password (for BitLocker, the 48-digit recovery key also works) to analyze its contents. It is not stored anywhere.", "{label} está cifrado ({kind}). Escriba la contraseña (en BitLocker también sirve la clave de recuperación de 48 dígitos) para analizar el contenido. No se guarda en ningún lugar."],
   "Sem a senha, os dados do volume criptografado continuam cifrados: quase nada será encontrado.": ["Without the password, the encrypted volume's data stays encrypted: almost nothing will be found.", "Sin la contraseña, los datos del volumen cifrado siguen cifrados: casi nada será encontrado."],
   "Senha": ["Password", "Contraseña"],
+  "leitura otimizada para {p}": ["reading tuned for {p}", "lectura optimizada para {p}"],
+  "imagem": ["image", "imagen"],
   "Continuar sem a senha": ["Continue without the password", "Continuar sin la contraseña"],
   "Desbloquear": ["Unlock", "Desbloquear"],
   "Esta sessão é de um volume criptografado. Digite a senha para continuar.": ["This session is from an encrypted volume. Type the password to continue.", "Esta sesión es de un volumen cifrado. Escriba la contraseña para continuar."],

@@ -253,6 +253,18 @@ longa), todas abrem com a senha e decifram em FAT32/NTFS válidos; a chave de re
 publicada abre a do Windows 10. Ficam de fora: BitLocker do Vista, TPM e chave de
 inicialização (.BEK). As **Volume Shadow Copies** ainda não são lidas.
 
+## Leitura por tipo de disco
+
+A varredura profunda lê adiante enquanto analisa o trecho atual, com um perfil escolhido
+pelo tipo de mídia: **HDD** uma leitura por vez, sempre adiante (a cabeça não salta);
+**SSD** 4 e **NVMe** 8 leituras ao mesmo tempo, enchendo a fila do dispositivo; arquivo
+de imagem, 2. O perfil aparece na tela da varredura. É o mesmo código no Linux e no
+Windows (leituras posicionais em threads, sem `unsafe`), em vez de io_uring/IoRing, que
+exigiriam código próprio de cada sistema; o efeito para leitura sequencial (fila cheia e
+leitura sobreposta ao processamento) é o mesmo. Num disco simulado com 20 ms por leitura
+e 5 ms de análise por trecho, o tempo cai de 1,6 s (sem leitura adiante) para menos de
+1,5 s no perfil HDD e menos de 0,7 s no NVMe; com os dados já em cache, não custa nada.
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de

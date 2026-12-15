@@ -524,3 +524,15 @@ leitura SMART em disco real exige root/admin e não foi feita.
   só dados, nada executado), senha errada recusada, chave de recuperação, chave em claro
   (protetor montado a partir da imagem real) e fuzzing dos metadados (100 execuções sem
   pânico; a mais lenta 1,9 s, que são stretches legítimos de várias cópias).
+
+## Leitura adiante (2026-12-15)
+
+- Sem `unsafe` e sem APIs específicas de sistema (io_uring/IoRing ficaram de fora de
+  propósito): threads com `read_at` da `BlockSource` (somente leitura) dentro de
+  `thread::scope`, que garante que nenhuma leitura sobrevive à varredura.
+- Memória limitada: no máximo `depth` trechos de ~4 MiB pedidos e `depth + 2` buffers
+  guardados para reuso (NVMe: ~40 MiB). Pulos descartam os pedidos antigos pela geração.
+- Erros de leitura continuam por trecho, como antes (aviso e pula 4 MiB); pausa e parada
+  funcionam igual (a fila só avança quando o chamador pede).
+- Regressão: carving 12/12, 9/9 e 42/42, excluídos iguais por sistema de arquivos,
+  imagens intactas.

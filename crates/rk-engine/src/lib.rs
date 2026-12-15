@@ -447,6 +447,7 @@ impl Engine {
             warnings.push("volume BitLocker com a proteção suspensa: aberto sem senha".to_string());
         }
         let resp = json!({
+            "io_profile": rk_block::readahead::profile_for(&info).name,
             "unlocked": unlocked,
             "encrypted": encrypted.iter().map(|e| json!({ "start": e.start, "size": e.len, "kind": e.kind.label(), "label": e.label })).collect::<Vec<_>>(),
             "ok": true,

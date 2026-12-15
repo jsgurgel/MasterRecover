@@ -15,6 +15,7 @@ mod enumerate;
 mod error;
 mod file_source;
 mod owner;
+pub mod readahead;
 pub mod smart;
 mod source;
 pub mod util;

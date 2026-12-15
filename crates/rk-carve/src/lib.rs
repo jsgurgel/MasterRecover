@@ -778,139 +778,153 @@ pub fn carve_visit(
     // Bytes decodificados ao todo nos reparos de JPEG partido (~4 min no pior caso).
     let mut jpeg_budget: u64 = 8 << 30;
     let mut jpeg_repairs: u32 = 0;
-    while pos < total {
-        if !progress(pos, total) {
-            out.res.stopped_at = Some(pos);
-            return out.res;
-        }
-        let n = match src.read_at(pos, &mut buf) {
-            Ok(n) if n > 0 => n,
-            Ok(_) => break,
-            Err(e) => {
-                out.res.warnings.push(format!("leitura falhou em {pos}: {e}; pulando 4 MiB"));
-                pos = pos.saturating_add(block);
-                continue;
+    let prof = rk_block::readahead::profile_for(&src.info());
+    let read_len = buf.len();
+    rk_block::readahead::with_read_ahead(src, read_len, prof, |ra| {
+        while pos < total {
+            if !progress(pos, total) {
+                out.res.stopped_at = Some(pos);
+                return;
             }
-        };
-        let scan_len = (n as u64).min(block);
-        if let Some(chunk) = buf.get(..usize::try_from(scan_len).unwrap_or(0)) {
-            visit(pos, chunk);
-        }
-        // Indexa blocos de ponteiros (1 KiB e 4 KiB) deste trecho.
-        for bs in [4096u64, 1024] {
-            let mut k = (bs - pos % bs) % bs;
-            while k + bs <= scan_len && ptr_count < MAX_PTR_INDEX {
-                let (Ok(a), Ok(b)) = (usize::try_from(k), usize::try_from(k + bs)) else { break };
-                if let Some(list) = buf.get(a..b).and_then(|blk| pointer_list(blk, total / bs + 1)) {
-                    if let Some(&first) = list.first() {
-                        ptr_index.entry((bs, first)).or_default().push(pos + k);
-                        ptr_count += 1;
-                    }
-                }
-                k += bs;
-            }
-        }
-        let mut rel = 0u64;
-        let mut jumped_to: Option<u64> = None;
-        while rel < scan_len {
-            let abs = pos + rel;
-            // Espaço ocupado por arquivo vivo: pula até o fim da faixa.
-            while skip.get(skip_i).is_some_and(|&(_, b)| b <= abs) {
-                skip_i += 1;
-            }
-            if let Some(&(a, b)) = skip.get(skip_i) {
-                if a <= abs {
-                    jumped_to = Some(b.div_ceil(align).saturating_mul(align));
-                }
-            }
-            let i = usize::try_from(rel).unwrap_or(usize::MAX);
-            let n_formats = if jumped_to.is_some() { 0 } else { FORMATS.len() };
-            for (fi, f) in FORMATS.iter().enumerate().take(n_formats) {
-                let s = i + f.at;
-                if buf.get(..n).and_then(|b| b.get(s..s + f.magic.len())) != Some(f.magic) {
+            // O trecho lido vira o buffer atual; o anterior volta para as threads de leitura.
+            let got = ra.read(pos, block).map(|v| {
+                let n = v.len();
+                let old = std::mem::replace(&mut buf, v);
+                ra.recycle(old);
+                n
+            });
+            let n = match got {
+                Ok(n) if n > 0 => n,
+                Ok(_) => break,
+                Err(e) => {
+                    out.res.warnings.push(format!("leitura falhou em {pos}: {e}; pulando 4 MiB"));
+                    pos = pos.saturating_add(block);
                     continue;
                 }
-                // PhotoRec: se no 13º bloco houver um bloco indireto do ext2/3,
-                // lê o arquivo pulando os blocos de ponteiros.
-                let mut found = None;
-                if f.magic.len() >= 3 {
-                    for bs in [4096u64, 1024, 2048] {
-                        if abs.is_multiple_of(bs) && abs.saturating_add(13 * bs) <= total && looks_indirect(&cached, abs, bs) {
-                            let lay = Layout::Ext2Indirect { bs };
-                            found = try_parse(&cached, f, abs, total, &lay).map(|h| (h, lay));
-                            break;
+            };
+            let scan_len = (n as u64).min(block);
+            if let Some(chunk) = buf.get(..usize::try_from(scan_len).unwrap_or(0)) {
+                visit(pos, chunk);
+            }
+            // Indexa blocos de ponteiros (1 KiB e 4 KiB) deste trecho.
+            for bs in [4096u64, 1024] {
+                let mut k = (bs - pos % bs) % bs;
+                while k + bs <= scan_len && ptr_count < MAX_PTR_INDEX {
+                    let (Ok(a), Ok(b)) = (usize::try_from(k), usize::try_from(k + bs)) else { break };
+                    if let Some(list) = buf.get(a..b).and_then(|blk| pointer_list(blk, total / bs + 1)) {
+                        if let Some(&first) = list.first() {
+                            ptr_index.entry((bs, first)).or_default().push(pos + k);
+                            ptr_count += 1;
                         }
                     }
+                    k += bs;
                 }
-                if found.is_none() {
-                    found = try_parse(&cached, f, abs, total, &Layout::Linear).map(|h| (h, Layout::Linear));
+            }
+            let mut rel = 0u64;
+            let mut jumped_to: Option<u64> = None;
+            while rel < scan_len {
+                let abs = pos + rel;
+                // Espaço ocupado por arquivo vivo: pula até o fim da faixa.
+                while skip.get(skip_i).is_some_and(|&(_, b)| b <= abs) {
+                    skip_i += 1;
                 }
-                // JPEG: confere decodificando; se os dados quebram no meio, tenta remontar
-                // os dois pedaços (o 2º vem depois de uma lacuna de outros dados).
-                let mut jump_override = None;
-                if fi == 0 && !matches!(found, Some((_, Layout::Ext2Indirect { .. }))) {
-                    let check = match &found {
-                        Some((hit, _)) => jpegdec::check(&cached, abs, hit.len),
-                        None => jpegdec::Check::Broken(0),
-                    };
-                    match (check, found.as_mut()) {
-                        (jpegdec::Check::Ok(len), Some((hit, _))) if len == hit.len => hit.strong = true,
-                        (jpegdec::Check::Broken(_), _) if jpeg_repairs < MAX_JPEG_REPAIRS && jpeg_budget > 0 => {
-                            jpeg_repairs += 1;
-                            let unit = if abs.is_multiple_of(4096) { 4096 } else { 512 };
-                            let max = f.max.min(total - abs);
-                            if let Some(r) = jpegdec::repair(&cached, abs, unit, max, &mut jpeg_budget) {
-                                let mut offs = Vec::new();
-                                for &(start, len) in &r.pieces {
-                                    offs.extend((0..len.div_ceil(unit)).map(|k| start + k * unit));
-                                }
-                                let cut = r.pieces.first().map_or(0, |p| p.1);
-                                jump_override = Some(abs + cut);
-                                found = Some((
-                                    Hit { len: r.len, ext: "jpg", strong: false },
-                                    Layout::Blocks { bs: unit, offs: std::rc::Rc::new(offs) },
-                                ));
+                if let Some(&(a, b)) = skip.get(skip_i) {
+                    if a <= abs {
+                        jumped_to = Some(b.div_ceil(align).saturating_mul(align));
+                    }
+                }
+                let i = usize::try_from(rel).unwrap_or(usize::MAX);
+                let n_formats = if jumped_to.is_some() { 0 } else { FORMATS.len() };
+                for (fi, f) in FORMATS.iter().enumerate().take(n_formats) {
+                    let s = i + f.at;
+                    if buf.get(..n).and_then(|b| b.get(s..s + f.magic.len())) != Some(f.magic) {
+                        continue;
+                    }
+                    // PhotoRec: se no 13º bloco houver um bloco indireto do ext2/3,
+                    // lê o arquivo pulando os blocos de ponteiros.
+                    let mut found = None;
+                    if f.magic.len() >= 3 {
+                        for bs in [4096u64, 1024, 2048] {
+                            if abs.is_multiple_of(bs) && abs.saturating_add(13 * bs) <= total && looks_indirect(&cached, abs, bs) {
+                                let lay = Layout::Ext2Indirect { bs };
+                                found = try_parse(&cached, f, abs, total, &lay).map(|h| (h, lay));
+                                break;
                             }
                         }
-                        _ => {}
                     }
-                }
-                let Some((hit, layout)) = found else {
-                    // Falhou: talvez fragmentado no ext2/3. Tenta de novo no fim, com o índice.
-                    if f.magic.len() >= 3 && retries.len() < MAX_RETRIES {
-                        retries.push((abs, fi, None));
+                    if found.is_none() {
+                        found = try_parse(&cached, f, abs, total, &Layout::Linear).map(|h| (h, Layout::Linear));
                     }
-                    continue;
-                };
-                let Some(id) = out.add(abs, &hit, &layout) else { continue };
-                if !hit.strong && retries.len() < MAX_RETRIES {
-                    retries.push((abs, fi, Some(id)));
-                }
-                // Não procura assinaturas dentro do arquivo encontrado (evita miniaturas
-                // embutidas e duplicatas): pula para o fim, alinhado.
-                let end = match (jump_override, layout.runs(abs, hit.len).and_then(|r| r.last().cloned())) {
-                    // Remontado: a lacuna entre os pedaços ainda tem de ser varrida.
-                    (Some(e), _) => e,
-                    (None, Some(Run::Data { offset, len })) if layout == Layout::Linear || offset > abs => offset.saturating_add(len),
-                    _ => abs.saturating_add(hit.len),
-                };
-                jumped_to = Some(end.div_ceil(align).saturating_mul(align));
-                break;
-            }
-            if let Some(next) = jumped_to.take() {
-                if next >= pos + scan_len {
-                    pos = next;
-                    rel = u64::MAX;
+                    // JPEG: confere decodificando; se os dados quebram no meio, tenta remontar
+                    // os dois pedaços (o 2º vem depois de uma lacuna de outros dados).
+                    let mut jump_override = None;
+                    if fi == 0 && !matches!(found, Some((_, Layout::Ext2Indirect { .. }))) {
+                        let check = match &found {
+                            Some((hit, _)) => jpegdec::check(&cached, abs, hit.len),
+                            None => jpegdec::Check::Broken(0),
+                        };
+                        match (check, found.as_mut()) {
+                            (jpegdec::Check::Ok(len), Some((hit, _))) if len == hit.len => hit.strong = true,
+                            (jpegdec::Check::Broken(_), _) if jpeg_repairs < MAX_JPEG_REPAIRS && jpeg_budget > 0 => {
+                                jpeg_repairs += 1;
+                                let unit = if abs.is_multiple_of(4096) { 4096 } else { 512 };
+                                let max = f.max.min(total - abs);
+                                if let Some(r) = jpegdec::repair(&cached, abs, unit, max, &mut jpeg_budget) {
+                                    let mut offs = Vec::new();
+                                    for &(start, len) in &r.pieces {
+                                        offs.extend((0..len.div_ceil(unit)).map(|k| start + k * unit));
+                                    }
+                                    let cut = r.pieces.first().map_or(0, |p| p.1);
+                                    jump_override = Some(abs + cut);
+                                    found = Some((
+                                        Hit { len: r.len, ext: "jpg", strong: false },
+                                        Layout::Blocks { bs: unit, offs: std::rc::Rc::new(offs) },
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some((hit, layout)) = found else {
+                        // Falhou: talvez fragmentado no ext2/3. Tenta de novo no fim, com o índice.
+                        if f.magic.len() >= 3 && retries.len() < MAX_RETRIES {
+                            retries.push((abs, fi, None));
+                        }
+                        continue;
+                    };
+                    let Some(id) = out.add(abs, &hit, &layout) else { continue };
+                    if !hit.strong && retries.len() < MAX_RETRIES {
+                        retries.push((abs, fi, Some(id)));
+                    }
+                    // Não procura assinaturas dentro do arquivo encontrado (evita miniaturas
+                    // embutidas e duplicatas): pula para o fim, alinhado.
+                    let end = match (jump_override, layout.runs(abs, hit.len).and_then(|r| r.last().cloned())) {
+                        // Remontado: a lacuna entre os pedaços ainda tem de ser varrida.
+                        (Some(e), _) => e,
+                        (None, Some(Run::Data { offset, len })) if layout == Layout::Linear || offset > abs => offset.saturating_add(len),
+                        _ => abs.saturating_add(hit.len),
+                    };
+                    jumped_to = Some(end.div_ceil(align).saturating_mul(align));
                     break;
                 }
-                rel = next - pos;
-            } else {
-                rel += align;
+                if let Some(next) = jumped_to.take() {
+                    if next >= pos + scan_len {
+                        pos = next;
+                        rel = u64::MAX;
+                        break;
+                    }
+                    rel = next - pos;
+                } else {
+                    rel += align;
+                }
+            }
+            if rel != u64::MAX {
+                pos = pos.saturating_add(scan_len);
             }
         }
-        if rel != u64::MAX {
-            pos = pos.saturating_add(scan_len);
-        }
+    });
+    if out.res.stopped_at.is_some() {
+        return out.res;
     }
     // Segunda chance: reconstrói pelo bloco indireto (fragmentos fora de ordem).
     let starts: Vec<u64> = if opts.volume_starts.is_empty() { vec![0] } else { opts.volume_starts.clone() };

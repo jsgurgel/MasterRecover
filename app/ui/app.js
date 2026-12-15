@@ -234,7 +234,8 @@ function showScanScreen(r) {
   goStep(2);
   S.scanning = true; S.quickDone = false;
   $("scan-title").textContent = t("Procurando arquivos…");
-  $("scan-source").textContent = `${r.source.model || r.source.path} · ${human(r.source.size)} · ` + t("{n} volume(s)", { n: r.volumes.length });
+  $("scan-source").textContent = `${r.source.model || r.source.path} · ${human(r.source.size)} · ` + t("{n} volume(s)", { n: r.volumes.length })
+    + (r.io_profile ? " · " + t("leitura otimizada para {p}", { p: t(r.io_profile) }) : "");
   const w = $("source-warnings");
   w.replaceChildren();
   if (r.source.rotational === false) {
