@@ -112,37 +112,50 @@ impl SectorCipher {
             }
             b
         };
-        let mut blocks: Vec<Block> = data.chunks_exact(16).map(|c| *Block::from_slice(c)).collect();
+        // Em lotes na pilha (sem alocar por setor); XOR em u128.
+        const BATCH: usize = 256;
+        let mut bl = [Block::default(); BATCH];
+        let mut aux = [0u128; BATCH];
+        let word = |c: &[u8]| c.try_into().map(u128::from_le_bytes).unwrap_or(0);
+        let blk = |v: u128| Block::from(v.to_le_bytes());
         match &self.mode {
             Mode::Xts { data: k1, tweak: k2, iv } => {
-                let mut t = iv_bytes(*iv);
-                k2.encrypt(&mut t);
-                let mut tweaks: Vec<Block> = Vec::with_capacity(blocks.len());
-                for b in &mut blocks {
-                    tweaks.push(t);
-                    xor(b, &t);
-                    gf_double(&mut t);
-                }
-                k1.decrypt_many(&mut blocks);
-                for (b, t) in blocks.iter_mut().zip(&tweaks) {
-                    xor(b, t);
+                let mut t0 = iv_bytes(*iv);
+                k2.encrypt(&mut t0);
+                let mut t = u128::from_le_bytes(t0.into());
+                for chunk in data.chunks_mut(BATCH * 16) {
+                    let n = chunk.len() / 16;
+                    for ((c, b), a) in chunk.chunks_exact(16).zip(bl.iter_mut()).zip(aux.iter_mut()) {
+                        *a = t;
+                        *b = blk(word(c) ^ t);
+                        // Multiplica por x no GF(2^128) (little-endian).
+                        t = (t << 1) ^ ((t >> 127) * 0x87);
+                    }
+                    k1.decrypt_many(bl.get_mut(..n).unwrap_or_default());
+                    for ((c, b), a) in chunk.chunks_exact_mut(16).zip(bl.iter()).zip(aux.iter()) {
+                        c.copy_from_slice(&(u128::from_le_bytes((*b).into()) ^ a).to_le_bytes());
+                    }
                 }
             }
             Mode::Cbc { data: k, essiv, iv } => {
-                let mut prev = iv_bytes(*iv);
+                let mut p0 = iv_bytes(*iv);
                 if let Some(e) = essiv {
-                    e.encrypt_block(&mut prev);
+                    e.encrypt_block(&mut p0);
                 }
-                let saved: Vec<Block> = blocks.clone();
-                k.decrypt_many(&mut blocks);
-                for (b, c) in blocks.iter_mut().zip(&saved) {
-                    xor(b, &prev);
-                    prev = *c;
+                let mut prev = u128::from_le_bytes(p0.into());
+                for chunk in data.chunks_mut(BATCH * 16) {
+                    let n = chunk.len() / 16;
+                    for ((c, b), a) in chunk.chunks_exact(16).zip(bl.iter_mut()).zip(aux.iter_mut()) {
+                        *b = *Block::from_slice(c);
+                        *a = prev;
+                        prev = word(c);
+                    }
+                    k.decrypt_many(bl.get_mut(..n).unwrap_or_default());
+                    for ((c, b), a) in chunk.chunks_exact_mut(16).zip(bl.iter()).zip(aux.iter()) {
+                        c.copy_from_slice(&(u128::from_le_bytes((*b).into()) ^ a).to_le_bytes());
+                    }
                 }
             }
-        }
-        for (dst, b) in data.chunks_exact_mut(16).zip(&blocks) {
-            dst.copy_from_slice(b);
         }
     }
 }
@@ -150,20 +163,5 @@ impl SectorCipher {
 pub(crate) fn xor(a: &mut Block, b: &Block) {
     for (x, y) in a.iter_mut().zip(b.iter()) {
         *x ^= y;
-    }
-}
-
-/// Multiplica o tweak por x no GF(2^128) (convenção little-endian do XTS).
-fn gf_double(t: &mut Block) {
-    let mut carry = 0u8;
-    for b in t.iter_mut() {
-        let next = *b >> 7;
-        *b = (*b << 1) | carry;
-        carry = next;
-    }
-    if carry != 0 {
-        if let Some(b) = t.first_mut() {
-            *b ^= 0x87;
-        }
     }
 }

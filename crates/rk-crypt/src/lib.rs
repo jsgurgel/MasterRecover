@@ -363,13 +363,21 @@ fn derive(kdf: &Value, pw: &[u8], out: &mut [u8]) -> Result<(), UnlockError> {
         "argon2id" => argon2::Algorithm::Argon2id,
         other => return Err(UnlockError::Unsupported(format!("kdf {other}"))),
     };
-    let get = |k: &str| u32::try_from(num(&kdf[k]).unwrap_or(0)).unwrap_or(u32::MAX);
+    let get = |k: &str| u32::try_from(num(field(kdf, k)).unwrap_or(0)).unwrap_or(u32::MAX);
     let (t, m, p) = (get("time"), get("memory"), get("cpus"));
     if t == 0 || t > MAX_ARGON_TIME || m == 0 || m > MAX_ARGON_MEM_KIB || p == 0 || p > MAX_ARGON_LANES {
         return Err(corrupt(format!("Argon2 com tempo {t}, memória {m} KiB, {p} threads")));
     }
     let params = argon2::Params::new(m, t, p, Some(out.len())).map_err(|e| corrupt(format!("Argon2: {e}")))?;
-    argon2::Argon2::new(alg, argon2::Version::V0x13, params).hash_password_into(pw, &salt, out).map_err(|e| corrupt(format!("Argon2: {e}")))
+    // Até 4 GiB: reserva antes, para faltar memória virar erro e não abortar o processo.
+    let mut blocks: Vec<argon2::Block> = Vec::new();
+    blocks
+        .try_reserve_exact(params.block_count())
+        .map_err(|_| UnlockError::Unsupported(format!("memória insuficiente para o Argon2 ({} MiB)", m / 1024)))?;
+    blocks.resize(params.block_count(), argon2::Block::new());
+    argon2::Argon2::new(alg, argon2::Version::V0x13, params)
+        .hash_password_into_with_memory(pw, &salt, out, &mut blocks)
+        .map_err(|e| corrupt(format!("Argon2: {e}")))
 }
 
 fn open_luks2(src: &dyn BlockSource, pw: &[u8]) -> Result<Opened, UnlockError> {

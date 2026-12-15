@@ -316,11 +316,17 @@ impl Opened {
             *a = b;
         }
         self.fvek.encrypt(&mut iv);
-        let mut blocks: Vec<Block> = d.chunks_exact(16).map(|c| *Block::from_slice(c)).collect();
-        let saved = blocks.clone();
-        self.fvek.decrypt_many(&mut blocks);
+        // Setor de 512 = 32 blocos, na pilha.
+        let mut blocks = [Block::default(); 32];
+        let mut saved = [Block::default(); 32];
+        let n = d.len().min(512) / 16;
+        for ((b, s), c) in blocks.iter_mut().zip(saved.iter_mut()).zip(d.chunks_exact(16)) {
+            *b = *Block::from_slice(c);
+            *s = *b;
+        }
+        self.fvek.decrypt_many(blocks.get_mut(..n).unwrap_or_default());
         let mut prev = iv;
-        for (b, c) in blocks.iter_mut().zip(&saved) {
+        for (b, c) in blocks.iter_mut().zip(&saved).take(n) {
             xor(b, &prev);
             prev = *c;
         }
@@ -341,8 +347,7 @@ impl Opened {
                 }
                 t.encrypt(&mut a);
                 t.encrypt(&mut b);
-                let key: Vec<u8> = a.iter().chain(b.iter()).copied().collect();
-                for (x, k) in d.iter_mut().zip(key.iter().cycle()) {
+                for (x, k) in d.iter_mut().zip(a.iter().chain(b.iter()).cycle()) {
                     *x ^= k;
                 }
             }
@@ -352,8 +357,12 @@ impl Opened {
 
 /// Difusores B e A do "Elephant" (decifrando: B, depois A).
 fn diffuser_decrypt(d: &mut [u8]) {
-    let mut w: Vec<u32> = d.chunks_exact(4).filter_map(|c| c.try_into().ok()).map(u32::from_le_bytes).collect();
-    let n = w.len();
+    let mut buf = [0u32; 128];
+    let n = (d.len() / 4).min(128);
+    for (x, c) in buf.iter_mut().zip(d.chunks_exact(4)) {
+        *x = c.try_into().map(u32::from_le_bytes).unwrap_or(0);
+    }
+    let w = buf.get_mut(..n).unwrap_or_default();
     if n < 8 {
         return;
     }
@@ -361,7 +370,7 @@ fn diffuser_decrypt(d: &mut [u8]) {
     const RB: [u32; 4] = [0, 10, 0, 25];
     for _ in 0..3 {
         for i in 0..n {
-            let v = get(&w, i + 2) ^ get(&w, i + 5).rotate_left(RB.get(i % 4).copied().unwrap_or(0));
+            let v = get(w, i + 2) ^ get(w, i + 5).rotate_left(RB.get(i % 4).copied().unwrap_or(0));
             if let Some(x) = w.get_mut(i) {
                 *x = x.wrapping_add(v);
             }
@@ -370,13 +379,13 @@ fn diffuser_decrypt(d: &mut [u8]) {
     const RA: [u32; 4] = [9, 0, 13, 0];
     for _ in 0..5 {
         for i in 0..n {
-            let v = get(&w, i + n - 2) ^ get(&w, i + n - 5).rotate_left(RA.get(i % 4).copied().unwrap_or(0));
+            let v = get(w, i + n - 2) ^ get(w, i + n - 5).rotate_left(RA.get(i % 4).copied().unwrap_or(0));
             if let Some(x) = w.get_mut(i) {
                 *x = x.wrapping_add(v);
             }
         }
     }
-    for (c, x) in d.chunks_exact_mut(4).zip(&w) {
+    for (c, x) in d.chunks_exact_mut(4).zip(w.iter()) {
         c.copy_from_slice(&x.to_le_bytes());
     }
 }
@@ -395,18 +404,55 @@ impl Source {
         }
         let want = u64::try_from(buf.len()).map_err(|_| ReadError::Overflow)?.min(len - offset);
         let mut done = 0u64;
-        let mut sec = vec![0u8; 512];
+        let mut sec = [0u8; 512];
         while done < want {
             let pos = offset + done;
+            let d = usize::try_from(done).map_err(|_| ReadError::Overflow)?;
+            // Trecho alinhado e "simples": lê de uma vez e decifra setor a setor.
+            let run = if pos.is_multiple_of(512) { self.simple_run(pos, (want - done) / 512 * 512) } else { 0 };
+            if run > 0 {
+                let r = usize::try_from(run).map_err(|_| ReadError::Overflow)?;
+                let out = buf.get_mut(d..d + r).ok_or(ReadError::Overflow)?;
+                let got = self.inner.read_at(pos, out)?;
+                if let Some(rest) = out.get_mut(got..) {
+                    rest.fill(0);
+                }
+                if pos < self.o.enc_size {
+                    for (i, c) in out.chunks_exact_mut(512).enumerate() {
+                        self.o.decrypt_sector(pos + i as u64 * 512, c);
+                    }
+                }
+                done += run;
+                continue;
+            }
             let s = pos / 512 * 512;
             let in_s = usize::try_from(pos - s).map_err(|_| ReadError::Overflow)?;
             let k = (512 - in_s).min(usize::try_from(want - done).map_err(|_| ReadError::Overflow)?);
             self.sector(s, &mut sec)?;
-            let d = usize::try_from(done).map_err(|_| ReadError::Overflow)?;
             buf.get_mut(d..d + k).ok_or(ReadError::Overflow)?.copy_from_slice(sec.get(in_s..in_s + k).ok_or(ReadError::Overflow)?);
             done += k as u64;
         }
         usize::try_from(want).map_err(|_| ReadError::Overflow)
+    }
+
+    /// Quantos bytes a partir de `pos` (alinhado) podem ser lidos direto:
+    /// fora do cabeçalho virtualizado e das regiões zeradas, sem cruzar o
+    /// fim da parte cifrada. 0 = usar o caminho setor a setor.
+    fn simple_run(&self, pos: u64, max: u64) -> u64 {
+        let o = &self.o;
+        if max == 0 || pos < o.hdr_len || o.zero.iter().any(|&(a, b)| pos >= a && pos < b) {
+            return 0;
+        }
+        let mut end = pos.saturating_add(max);
+        for &(a, _) in &o.zero {
+            if a > pos {
+                end = end.min(a);
+            }
+        }
+        if pos < o.enc_size {
+            end = end.min(o.enc_size);
+        }
+        end.saturating_sub(pos) / 512 * 512
     }
 
     fn sector(&self, s: u64, out: &mut [u8]) -> Result<(), ReadError> {

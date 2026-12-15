@@ -79,6 +79,22 @@ fn windows_images_unlock() {
         // Leitura grande e desalinhada atravessando metadados não falha.
         let mut big = vec![0u8; 3 << 20];
         u.read_at(u.len_bytes() / 3 + 7, &mut big).unwrap();
+        // A leitura em lote (alinhada, vários setores) dá o mesmo que a setor
+        // a setor, em todo o volume, inclusive cabeçalho, metadados e zeros.
+        let len = u.len_bytes();
+        let mut whole = vec![0u8; len as usize];
+        u.read_exact_at(0, &mut whole).unwrap();
+        let mut piece = vec![0u8; 512];
+        let mut off = 0u64;
+        while off < len {
+            let k = u.read_at(off, &mut piece).unwrap();
+            assert_eq!(&piece[..k], &whole[off as usize..off as usize + k], "{name}: offset {off}");
+            off += k as u64;
+        }
+        let mut odd = vec![0u8; 777];
+        let o = len / 2 + 13;
+        let k = u.read_at(o, &mut odd).unwrap();
+        assert_eq!(&odd[..k], &whole[o as usize..o as usize + k], "{name}");
     }
     if n == 0 {
         eprintln!("imagens BitLocker ausentes (testdata/get_bitlocker.sh): pulando");
