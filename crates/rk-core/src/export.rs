@@ -187,7 +187,7 @@ pub struct ExportOptions {
     pub owner: Option<rk_block::Owner>,
 }
 
-fn give_to_owner(p: &Path, opts: &ExportOptions) -> Result<(), ExportError> {
+pub(crate) fn give_to_owner(p: &Path, opts: &ExportOptions) -> Result<(), ExportError> {
     if let Some(o) = &opts.owner {
         o.give(p)?;
     }
@@ -210,7 +210,7 @@ fn ensure_dir(parent: &Path, name: &str, opts: &ExportOptions) -> Result<PathBuf
 }
 
 /// Cria um arquivo novo (nunca sobrescreve nem segue links), escolhendo um nome livre.
-fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File), ExportError> {
+pub(crate) fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File), ExportError> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (name.get(..i).unwrap_or(name), name.get(i..).unwrap_or("")),
         _ => (name, ""),

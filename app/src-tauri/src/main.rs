@@ -34,6 +34,7 @@ const ALLOWED: &[&str] = &[
     "query",
     "preview",
     "export",
+    "report",
     "save_session",
     "load_session",
     "pause",

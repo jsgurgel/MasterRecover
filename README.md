@@ -85,6 +85,14 @@ vários segmentos .E01, .E02…). O formato é reconhecido pelo conteúdo do arq
 extensão. VHDX diferencial e Ex01 (EWF2) são recusados com uma mensagem clara. O teste
 compara, byte a byte, o disco virtual com a imagem crua de origem.
 
+## Relatório
+
+Na tela de resultados, "Relatório…" gera a lista dos arquivos encontrados, com os filtros
+atuais, em **HTML** (para ler ou imprimir) ou **CSV** (para planilha; separador `;` e
+UTF-8 com BOM, como o Excel em pt-BR espera). Nomes vindos do disco são tratados como
+hostis: no HTML todo texto é escapado e a página proíbe scripts (CSP); no CSV, células que
+começariam uma fórmula recebem um apóstrofo.
+
 ## Cópia de discos com defeito
 
 No app, cada disco tem o botão "Copiar para imagem…". A cópia funciona como no GNU

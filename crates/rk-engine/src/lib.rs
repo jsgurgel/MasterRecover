@@ -175,6 +175,26 @@ pub struct Engine {
     pub owner: Option<Owner>,
 }
 
+/// Filtro da lista (busca por nome, categoria, só excluídos, estado mínimo), comum à
+/// consulta paginada e ao relatório.
+fn entry_filter(req: &Value) -> impl Fn(&Entry) -> bool {
+    let text = s_str(req, "text").unwrap_or("").to_lowercase();
+    let cat = s_str(req, "category").unwrap_or("").to_string();
+    let only_deleted = req.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+    let min_conf = s_str(req, "min_confidence").unwrap_or("").to_string();
+    move |e: &Entry| {
+        !e.is_dir
+            && (!only_deleted || e.origin != Origin::Live)
+            && (cat.is_empty() || category(&e.name) == cat)
+            && (text.is_empty() || e.name.to_lowercase().contains(&text))
+            && match min_conf.as_str() {
+                "high" => e.confidence == rk_core::Confidence::High,
+                "medium" => e.confidence >= rk_core::Confidence::Medium,
+                _ => true,
+            }
+    }
+}
+
 impl Engine {
     pub fn new(owner: Option<Owner>) -> Arc<Self> {
         Arc::new(Self { state: Mutex::new(State::default()), control: AtomicU8::new(RUN), owner })
@@ -254,6 +274,7 @@ impl Engine {
             "query" => self.query(req),
             "preview" => self.preview(req),
             "export" => self.export(req),
+            "report" => self.report(req),
             "save_session" => self.save_session(req),
             "load_session" => self.load_session(req),
             "pause" => {
@@ -426,23 +447,9 @@ impl Engine {
     fn query(&self, req: &Value) -> Value {
         let st = self.lock();
         let Some(s) = &st.session else { return err("nenhuma fonte aberta") };
-        let text = s_str(req, "text").unwrap_or("").to_lowercase();
-        let cat = s_str(req, "category").unwrap_or("");
-        let only_deleted = req.get("deleted").and_then(Value::as_bool).unwrap_or(false);
-        let min_conf = s_str(req, "min_confidence").unwrap_or("");
         let offset = usize::try_from(req.get("offset").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
         let limit = usize::try_from(req.get("limit").and_then(Value::as_u64).unwrap_or(500)).unwrap_or(500).min(PAGE_MAX);
-        let keep = |e: &Entry| {
-            !e.is_dir
-                && (!only_deleted || e.origin != Origin::Live)
-                && (cat.is_empty() || category(&e.name) == cat)
-                && (text.is_empty() || e.name.to_lowercase().contains(&text))
-                && match min_conf {
-                    "high" => e.confidence == rk_core::Confidence::High,
-                    "medium" => e.confidence >= rk_core::Confidence::Medium,
-                    _ => true,
-                }
-        };
+        let keep = entry_filter(req);
         let mut total = 0usize;
         let mut items = Vec::new();
         let mut visit = |res: &ScanResult, mk: &dyn Fn(usize) -> Gid| {
@@ -535,6 +542,64 @@ impl Engine {
             }
         }
         json!({ "ok": true, "exported": ok, "bytes": bytes, "failed": failed, "dest": display_path(&dest) })
+    }
+
+    /// Relatório HTML ou CSV dos arquivos encontrados (com os filtros da lista).
+    fn report(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(dest) = s_str(req, "dest") else { return err("destino ausente") };
+        let dest = match std::fs::canonicalize(dest) {
+            Ok(d) => d,
+            Err(e) => return err(format!("destino inválido: {e}")),
+        };
+        if let Err(e) = owned_by_user(&dest, self.owner.as_ref()) {
+            return err(e);
+        }
+        let (Some(o), Some(s)) = (st.opened.as_ref(), st.session.as_ref()) else { return err("nenhuma fonte aberta") };
+        let csv = s_str(req, "format") == Some("csv");
+        let keep = entry_filter(req);
+        let mut rows = Vec::new();
+        let mut add = |res: &ScanResult| {
+            for e in res.entries.iter().filter(|e| keep(e)) {
+                rows.push(rk_core::report::Row {
+                    path: res.path_of(e.id).join("/"),
+                    size: e.size,
+                    mtime: e.mtime,
+                    origin: e.origin.label().into(),
+                    confidence: e.confidence.label().into(),
+                    category: category(&e.name).into(),
+                });
+            }
+        };
+        for v in &s.volumes {
+            if let Some(r) = &v.result {
+                add(r);
+            }
+        }
+        if let Some(c) = &s.carve {
+            add(&c.result);
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let content = if csv {
+            rk_core::report::csv(&rows)
+        } else {
+            let meta = rk_core::report::Meta {
+                source: o.info.path.clone(),
+                model: o.info.model.clone(),
+                size: o.info.len_bytes,
+                generated: now,
+                volumes: s.volumes.iter().map(|v| (v.label.clone(), v.fs.clone())).collect(),
+                warnings: s.volumes.iter().filter_map(|v| v.result.as_ref()).flat_map(|r| r.warnings.iter().cloned()).take(50).collect(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+            };
+            rk_core::report::html(&meta, &rows)
+        };
+        let name =
+            format!("relatorio-masterrecover-{}.{}", rk_core::report::utc(now).replace([' ', ':'], "-"), if csv { "csv" } else { "html" });
+        match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone() }) {
+            Ok(p) => json!({ "ok": true, "path": display_path(&p), "rows": rows.len() }),
+            Err(e) => err(e.to_string()),
+        }
     }
 
     fn save_session(&self, req: &Value) -> Value {

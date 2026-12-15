@@ -540,6 +540,32 @@ async function recover() {
   updateSelection();
 }
 
+/** Relatório HTML (para ler/imprimir) ou CSV (planilha) com os filtros atuais. */
+async function report() {
+  const format = await new Promise((res) => {
+    const box = el("div");
+    box.append(el("p", null, "Gera a lista dos arquivos encontrados, com os filtros atuais, numa pasta à sua escolha."));
+    const row = el("div", "row gap");
+    const b1 = el("button", "primary", "HTML (para ler ou imprimir)");
+    const b2 = el("button", null, "CSV (para planilha)");
+    b1.onclick = () => { $("modal").hidden = true; res("html"); };
+    b2.onclick = () => { $("modal").hidden = true; res("csv"); };
+    row.append(b1, b2);
+    box.append(row);
+    modal("Relatório", box).then(() => res(null));
+    $("modal-ok").textContent = "Cancelar";
+  }).finally(() => { $("modal-ok").textContent = "OK"; });
+  if (!format) return;
+  const dest = await invoke("pick_folder");
+  if (!dest) return;
+  try {
+    const r = await call({ cmd: "report", dest, format, category: S.category, ...filters() });
+    await modal("Relatório criado", `${r.rows.toLocaleString("pt-BR")} arquivo(s) listado(s) em ${r.path}`);
+  } catch (e) {
+    await modal("Não foi possível criar o relatório", e.message);
+  }
+}
+
 async function saveSession() {
   const path = await invoke("save_file");
   if (!path) return;
@@ -632,6 +658,7 @@ function bind() {
   $("about").onkeydown = (e) => { if (e.key === "Escape") $("about-ok").click(); };
   $("btn-save-session").onclick = saveSession;
   $("btn-recover").onclick = recover;
+  $("btn-report").onclick = report;
   $("tab-type").onclick = () => { S.view = "type"; $("tab-type").classList.add("active"); $("tab-tree").classList.remove("active"); $("type-list").hidden = false; $("tree").hidden = true; reloadList(); };
   $("tab-tree").onclick = async () => { S.view = "tree"; $("tab-tree").classList.add("active"); $("tab-type").classList.remove("active"); $("type-list").hidden = true; $("tree").hidden = false; S.treeNode = null; await renderTreeRoots(); reloadList(); };
   let t;

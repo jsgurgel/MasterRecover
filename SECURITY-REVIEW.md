@@ -286,3 +286,15 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - **Testes:** o disco virtual dos quatro contêineres é comparado byte a byte com a imagem
   crua, com leituras de tamanhos irregulares. Há 600 variações truncadas ou corrompidas de
   VHDX e E01, sem pânico. `check_readonly.sh` prova que os contêineres não mudam.
+
+## Relatório HTML/CSV (2026-12-15)
+
+- **HTML:** todo texto vindo do disco passa por `esc` (`& < > " '` e caracteres de
+  controle). A página não tem script nem recurso externo, e o CSP `default-src 'none'`
+  bloqueia qualquer conteúdo ativo, mesmo que um escape falhe. Teste com o nome
+  `<script>…`.
+- **CSV:** células com aspas; aspas internas dobradas; quebras de linha viram espaço (um
+  nome não cria linha nova). Células que começam com `= + - @ tab` recebem `'` contra
+  injeção de fórmulas (CWE-1236). Há testes com `=HYPERLINK`, `-2+3` e `@SUM`.
+- **Arquivo:** criado com `create_unique` (sem sobrescrever, sem seguir link, 0600), dado
+  ao usuário dono, numa pasta que passou pela checagem de dono quando elevado.
