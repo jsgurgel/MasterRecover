@@ -277,7 +277,9 @@ fn pick_folder(app: AppHandle) -> Option<String> {
 fn pick_file(app: AppHandle, kind: String) -> Option<String> {
     let d = app.dialog().file();
     let d = match kind.as_str() {
-        "image" => d.add_filter("Imagens de disco", &["img", "dd", "raw", "bin", "iso", "001"]).add_filter("Todos os arquivos", &["*"]),
+        "image" => d
+            .add_filter("Imagens de disco", &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01"])
+            .add_filter("Todos os arquivos", &["*"]),
         "session" => d.add_filter("Sessão do MasterRecover", &["mrsession"]),
         _ => d,
     };

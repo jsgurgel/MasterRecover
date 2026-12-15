@@ -10,6 +10,7 @@
 
 mod aligned;
 mod cache;
+pub mod container;
 mod enumerate;
 mod error;
 mod file_source;
@@ -22,6 +23,7 @@ mod windisk;
 mod winpath;
 
 pub use cache::CachedSource;
+pub use container::AnySource;
 pub use enumerate::{list_disks, DiskEntry};
 pub use error::{OpenError, ReadError};
 pub use file_source::FileSource;

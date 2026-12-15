@@ -270,3 +270,19 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
   seguro, com aritmética saturada e índices verificados, coberto por testes.
 - **Não verificado:** discos reais (exige root/admin), pontes USB-SATA e o leiaute da
   consulta NVMe no Windows.
+
+## VHDX e E01 (2026-12-15)
+
+- **Mesma barreira de leitura:** o contêiner é lido pela `FileSource` somente leitura, e o
+  disco virtual é exposto como outra `BlockSource`, também sem escrita.
+- **Campos hostis:** o VHDX confere o CRC-32C do cabeçalho e da tabela de regiões. As
+  regiões precisam caber no arquivo, e a BAT tem de cobrir o disco declarado e ter no
+  máximo 64 Mi entradas. Região obrigatória desconhecida ou disco diferencial são
+  recusados. No E01, os segmentos precisam estar em ordem (até 2000), há teto de seções
+  e de entradas de tabela, e cada chunk precisa caber no arquivo. A descompressão zlib
+  (miniz_oxide, Rust puro, sem `unsafe`) tem limite de saída igual ao tamanho do chunk.
+- **Toda a aritmética do módulo é verificada** (`clippy::arithmetic_side_effects` negado no
+  crate).
+- **Testes:** o disco virtual dos quatro contêineres é comparado byte a byte com a imagem
+  crua, com leituras de tamanhos irregulares. Há 600 variações truncadas ou corrompidas de
+  VHDX e E01, sem pânico. `check_readonly.sh` prova que os contêineres não mudam.

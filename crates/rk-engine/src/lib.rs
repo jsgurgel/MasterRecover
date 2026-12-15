@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine as _;
-use rk_block::{BlockSource, FileSource, Owner, SourceInfo};
+use rk_block::{AnySource, BlockSource, Owner, SourceInfo};
 use rk_core::export::{export_with, ExportOptions};
 use rk_core::{Entry, Origin, ScanResult, SubSource};
 use serde::{Deserialize, Serialize};
@@ -278,7 +278,7 @@ impl Engine {
         if st.scanning {
             return err("há uma varredura em andamento");
         }
-        let fsrc = match FileSource::open(Path::new(path)) {
+        let fsrc = match AnySource::open(Path::new(path)) {
             Ok(s) => s,
             Err(e) => return err(format!("não foi possível abrir: {e}")),
         };

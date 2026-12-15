@@ -2821,6 +2821,7 @@ name = "rk-block"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "miniz_oxide 0.8.9",
  "windows-sys 0.59.0",
 ]
 

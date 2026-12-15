@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use std::sync::Arc;
 
-use rk_block::{list_disks, BlockSource, FileSource, SourceKind};
+use rk_block::{list_disks, AnySource, BlockSource, SourceKind};
 use rk_core::{Origin, SubSource};
 use sha2::{Digest, Sha256};
 
@@ -155,7 +155,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Info { source } => {
-            let src = FileSource::open(&source)?;
+            let src = AnySource::open(&source)?;
             let i = src.info();
             println!("Fonte:        {}", i.path);
             println!(
@@ -205,13 +205,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if length > HEXDUMP_MAX {
                 return Err(format!("length máximo é {HEXDUMP_MAX} bytes").into());
             }
-            let src = FileSource::open(&source)?;
+            let src = AnySource::open(&source)?;
             let mut buf = vec![0u8; usize::try_from(length)?];
             let n = src.read_at(offset, &mut buf)?;
             print!("{}", hexdump(offset, buf.get(..n).unwrap_or_default()));
         }
         Cmd::Hash { source } => {
-            let src = FileSource::open(&source)?;
+            let src = AnySource::open(&source)?;
             let mut h = Sha256::new();
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             let mut off = 0u64;
@@ -231,7 +231,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("{hex}  {}", src.info().path);
         }
         Cmd::Partitions { source } => {
-            let src = FileSource::open(&source)?;
+            let src = AnySource::open(&source)?;
             let t = rk_part::read_table(&src);
             println!("Esquema: {:?}  (setor {} bytes)", t.scheme, t.sector_size);
             for p in &t.partitions {
@@ -250,7 +250,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Scan { source, partition, deleted } => {
-            let src: Arc<dyn BlockSource> = Arc::new(FileSource::open(&source)?);
+            let src: Arc<dyn BlockSource> = Arc::new(AnySource::open(&source)?);
             for vol in volumes(&src, partition)? {
                 let (kind, res) = rk_fs::scan(&vol.src);
                 println!("== {}: {} ==", vol.label, kind.label());
@@ -279,7 +279,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Carve { source, out } => {
-            let fsrc = FileSource::open(&source)?;
+            let fsrc = AnySource::open(&source)?;
             let info = fsrc.info();
             let mut last = 0u64;
             let res = rk_carve::carve(&fsrc, &rk_carve::CarveOptions::default(), |done, total| {
@@ -311,7 +311,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Deep { source, out } => deep(&source, out.as_deref())?,
         Cmd::Image { source, out, name } => {
-            let src = FileSource::open(&source)?;
+            let src = AnySource::open(&source)?;
             let info = src.info();
             let out = std::fs::canonicalize(&out)?;
             let mut last = 0u64;
@@ -336,7 +336,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Recover { source, out, partition, deleted } => {
             let out = std::fs::canonicalize(&out)?;
-            let fsrc = FileSource::open(&source)?;
+            let fsrc = AnySource::open(&source)?;
             let info = fsrc.info();
             let src: Arc<dyn BlockSource> = Arc::new(fsrc);
             let (mut ok, mut fail) = (0usize, 0usize);

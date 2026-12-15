@@ -18,6 +18,7 @@ cargo test --workspace
 ./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
 ./testdata/gen_formatted.sh        # cópias formatadas (NTFS/FAT32/exFAT, mesmo FS e FS diferente)
 ./testdata/gen_lostparts.sh        # disco com 4 partições e a tabela de partições apagada
+./testdata/gen_containers.sh       # a mesma imagem em VHDX (dinâmico/fixo) e E01 (zlib/segmentos)
 ./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash (formatados e partições perdidas)
 ```
 
@@ -75,6 +76,14 @@ baixa.
 
 Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
 zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
+
+## Formatos de imagem
+
+Além de discos e imagens cruas (.img, .dd, .raw, .iso), o app abre **VHDX** (Hyper-V e
+Backup do Windows; dinâmico e fixo) e **E01** (EnCase/libewf, com ou sem compressão, em
+vários segmentos .E01, .E02…). O formato é reconhecido pelo conteúdo do arquivo, não pela
+extensão. VHDX diferencial e Ex01 (EWF2) são recusados com uma mensagem clara. O teste
+compara, byte a byte, o disco virtual com a imagem crua de origem.
 
 ## Cópia de discos com defeito
 
