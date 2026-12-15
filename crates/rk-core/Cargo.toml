@@ -3,6 +3,7 @@ name = "rk-core"
 description = "Modelo de resultados, leitura de conteúdo e exportação segura do MasterRecover"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 rust-version.workspace = true
 

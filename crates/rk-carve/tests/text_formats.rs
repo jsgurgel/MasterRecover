@@ -118,3 +118,25 @@ fn pst_header_size_and_crc() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!((got[0].1.as_str(), got[0].2), ("pst", 0x8000));
 }
+
+#[test]
+fn huge_text_with_signatures_everywhere_is_linear() {
+    // 32 MiB de texto em que todo setor começa com uma assinatura de texto que não fecha
+    // a estrutura: cada candidato precisa custar pouco (sem reler o texto até o fim).
+    let sigs: [&[u8]; 5] = [b"From: x\n", b"<html>\n", b"<?xml version=\"1\"?><a>", b"BEGIN:VCARD\n", b"Received: y\n"];
+    let mut img = Vec::with_capacity(32 << 20);
+    let mut k = 0;
+    while img.len() < 32 << 20 {
+        let s = sigs[k % sigs.len()];
+        img.extend_from_slice(s);
+        img.resize(img.len() + 512 - s.len(), b'a');
+        k += 1;
+    }
+    let path = std::env::temp_dir().join(format!("rk-text-dense-{}.img", std::process::id()));
+    std::fs::write(&path, &img).unwrap();
+    let src = FileSource::open(&path).unwrap();
+    let t = std::time::Instant::now();
+    let _ = carve(&src, &CarveOptions::default(), |_, _| true);
+    std::fs::remove_file(&path).ok();
+    assert!(t.elapsed() < std::time::Duration::from_secs(60), "{:?}", t.elapsed());
+}

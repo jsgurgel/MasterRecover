@@ -3,6 +3,7 @@ name = "masterrecover"
 description = "MasterRecover — interface gráfica"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 rust-version.workspace = true
 

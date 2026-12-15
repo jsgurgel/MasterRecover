@@ -753,6 +753,7 @@ pub fn carve_visit(
     mut progress: impl FnMut(u64, u64) -> bool,
     visit: &mut dyn FnMut(u64, &[u8]),
 ) -> ScanResult {
+    text::reset();
     let total = src.len_bytes();
     let align = opts.align.max(1);
     let cached = CachedSourceRef::new(src);

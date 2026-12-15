@@ -8,6 +8,9 @@
 pub const MAX_TEXT: usize = 256 * 1024;
 /// Teto descompactado por parte do ZIP.
 const MAX_PART: usize = 32 << 20;
+/// Teto descompactado somando todas as partes lidas de um documento (vários slides ou
+/// planilhas "bomba" não podem somar gigabytes).
+const MAX_TOTAL: usize = 64 << 20;
 /// Teto de entradas no diretório central.
 const MAX_ZIP_ENTRIES: usize = 20_000;
 
@@ -45,18 +48,22 @@ fn zip_entries(z: &[u8]) -> Option<Vec<Entry>> {
 }
 
 /// Conteúdo de uma parte do ZIP (armazenada ou deflate), com teto.
-fn zip_read(z: &[u8], entries: &[Entry], name: &str) -> Option<Vec<u8>> {
+fn zip_read(z: &[u8], entries: &[Entry], name: &str, budget: &mut usize) -> Option<Vec<u8>> {
     let (_, method, csize, real, local) = entries.iter().find(|e| e.0 == name)?;
-    if z.get(*local..local.checked_add(4)?)? != b"PK\x03\x04" || *real > MAX_PART {
+    let limit = MAX_PART.min(*budget);
+    if z.get(*local..local.checked_add(4)?)? != b"PK\x03\x04" || *real > limit {
         return None;
     }
     let start = local.checked_add(30)?.checked_add(u16_at(z, local + 26)?)?.checked_add(u16_at(z, local + 28)?)?;
     let data = z.get(start..start.checked_add(*csize)?)?;
-    match method {
-        0 => Some(data.to_vec()),
-        8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, MAX_PART).ok(),
-        _ => None,
-    }
+    let out = match method {
+        0 => data.to_vec(),
+        8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, limit).ok()?,
+        _ => return None,
+    };
+    // O tamanho declarado pode mentir: desconta o que saiu de verdade.
+    *budget = budget.saturating_sub(out.len());
+    Some(out)
 }
 
 fn entity(e: &str) -> Option<char> {
@@ -175,12 +182,14 @@ fn sheet_text(xml: &[u8], shared: &[String], out: &mut String) {
 fn zipped(ext: &str, data: &[u8]) -> Option<String> {
     let entries = zip_entries(data)?;
     let mut out = String::new();
+    let mut budget = MAX_TOTAL;
+    let b = &mut budget;
     let mut names: Vec<&String> = entries.iter().map(|e| &e.0).collect();
     names.sort_by_key(|n| (n.len(), n.to_string()));
     match ext {
         "docx" | "docm" | "dotx" => {
             for part in ["word/document.xml", "word/footnotes.xml"] {
-                if let Some(x) = zip_read(data, &entries, part) {
+                if let Some(x) = zip_read(data, &entries, part, b) {
                     xml_text(&x, &["w:t"], &["w:p"], &["w:tab"], &mut out);
                 }
             }
@@ -188,13 +197,13 @@ fn zipped(ext: &str, data: &[u8]) -> Option<String> {
         "xlsx" | "xlsm" => {
             // Células de texto guardam o índice em sharedStrings.xml.
             let mut shared = Vec::new();
-            if let Some(x) = zip_read(data, &entries, "xl/sharedStrings.xml") {
+            if let Some(x) = zip_read(data, &entries, "xl/sharedStrings.xml", b) {
                 let mut all = String::new();
                 xml_text(&x, &["t"], &["si"], &[], &mut all);
                 shared = all.split('\n').map(str::to_string).collect();
             }
             for n in names.iter().filter(|n| n.starts_with("xl/worksheets/sheet")).take(20) {
-                if let Some(x) = zip_read(data, &entries, n) {
+                if let Some(x) = zip_read(data, &entries, n, b) {
                     out.push_str(&format!("— {} —\n", n.trim_start_matches("xl/worksheets/").trim_end_matches(".xml")));
                     sheet_text(&x, &shared, &mut out);
                 }
@@ -202,14 +211,14 @@ fn zipped(ext: &str, data: &[u8]) -> Option<String> {
         }
         "pptx" | "pptm" => {
             for n in names.iter().filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")).take(200) {
-                if let Some(x) = zip_read(data, &entries, n) {
+                if let Some(x) = zip_read(data, &entries, n, b) {
                     out.push_str(&format!("\n— {} —\n", n.trim_start_matches("ppt/slides/").trim_end_matches(".xml")));
                     xml_text(&x, &["a:t"], &["a:p"], &[], &mut out);
                 }
             }
         }
         "odt" | "ods" | "odp" | "ott" => {
-            let x = zip_read(data, &entries, "content.xml")?;
+            let x = zip_read(data, &entries, "content.xml", b)?;
             xml_text(&x, &[], &["text:p", "text:h", "table:table-row"], &["table:table-cell", "text:tab"], &mut out);
         }
         _ => return None,
@@ -419,6 +428,18 @@ mod tests {
             }
             let _ = extract_text("a.docx", &d);
         }
+    }
+
+    #[test]
+    fn many_parts_share_one_budget() {
+        // 200 slides de 1 MiB de espaços: o total lido para em MAX_TOTAL.
+        let slide = vec![b' '; 1 << 20];
+        let names: Vec<String> = (0..200).map(|i| format!("ppt/slides/slide{i}.xml")).collect();
+        let parts: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), slide.as_slice())).collect();
+        let z = zip(&parts);
+        let t = extract_text("a.pptx", &z).unwrap();
+        // Só os slides que couberam no orçamento aparecem.
+        assert!(t.matches("— slide").count() <= MAX_TOTAL / (1 << 20), "{}", t.matches("— slide").count());
     }
 
     #[test]

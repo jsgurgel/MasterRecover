@@ -110,6 +110,11 @@ fn term_in(term: &Term, hay: &[u8]) -> bool {
     true
 }
 
+/// Teto do caminho guardado por pasta (fica o fim, as pastas mais próximas) e da soma de
+/// todos: uma cadeia hostil de milhares de pastas aninhadas não pode ocupar gigabytes.
+const MAX_DIR_PATH: usize = 2048;
+const MAX_PATHS_TOTAL: usize = 256 << 20;
+
 /// Nomes normalizados de um resultado, num buffer contíguo para varrer de uma vez:
 /// primeiro os nomes de todos os itens, depois o caminho completo de cada pasta (uma vez só,
 /// compartilhado pelos filhos), cada um terminado por `\n` para que nenhuma ocorrência
@@ -162,11 +167,16 @@ impl Index {
             let mut base = cur.and_then(|c| full.get(c).copied().flatten());
             for &c in chain.iter().rev() {
                 let a = ix.buf.len();
-                if let Some((x, y)) = base {
-                    ix.buf.extend_from_within(x..y);
-                    ix.buf.push(b'/');
-                }
                 let (x, y) = name(&ix, c);
+                let own = y.saturating_sub(x);
+                // Do caminho da pasta-mãe, só o que cabe no teto (o fim dele).
+                let room = if a.saturating_sub(ix.names_end) > MAX_PATHS_TOTAL { 0 } else { MAX_DIR_PATH.saturating_sub(own + 1) };
+                if let Some((px, py)) = base {
+                    if room > 0 {
+                        ix.buf.extend_from_within(py.saturating_sub(room).max(px)..py);
+                        ix.buf.push(b'/');
+                    }
+                }
                 ix.buf.extend_from_within(x..y);
                 let span = (a, ix.buf.len());
                 ix.buf.push(b'\n');
@@ -357,6 +367,18 @@ mod tests {
         // Um termo não casa atravessando dois nomes nem nome e pasta.
         assert_eq!(hits("jpg*relatorio"), Vec::<usize>::new());
         assert_eq!(hits("documentos*contrato"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn deep_chain_memory_is_bounded() {
+        // 20 000 pastas aninhadas com nomes de 100 bytes: sem teto seriam ~20 GB de caminhos.
+        let n = 20_000;
+        let r = ScanResult { entries: (0..n).map(|i| e(i, i.checked_sub(1), &format!("{i:0>100}"), true)).collect(), ..Default::default() };
+        let ix = Index::build(&r);
+        assert!(ix.buf.len() < n * (MAX_DIR_PATH + 110), "{}", ix.buf.len());
+        // A pasta mais funda ainda acha pelo nome da mãe.
+        let hits = ix.search(&Query::parse(&format!("{:0>100}", n - 2)));
+        assert!(hits[n - 1]);
     }
 
     #[test]

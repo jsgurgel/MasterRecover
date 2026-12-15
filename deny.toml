@@ -2,12 +2,25 @@
 [advisories]
 version = 2
 yanked = "deny"
+# Só entra pela pilha GTK do Tauri (macros de compilação de glib); não processa dados do disco.
+ignore = [
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error: macro de compilação via glib-macros/gtk (Tauri no Linux)" },
+]
 
 [licenses]
 version = 2
 # Permissivas apenas. GPL/AGPL/LGPL exigem decisão explícita (guia, seção 17.2).
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.9
+# MPL-2.0 é copyleft por arquivo: usamos esses crates sem modificar (vêm do Tauri/wry, parse de CSS
+# da WebView e diretórios do usuário). Exceções nominais, para não liberar MPL em geral.
+exceptions = [
+  { allow = ["MPL-2.0"], crate = "cssparser" },
+  { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+  { allow = ["MPL-2.0"], crate = "dtoa-short" },
+  { allow = ["MPL-2.0"], crate = "option-ext" },
+  { allow = ["MPL-2.0"], crate = "selectors" },
+]
 
 [bans]
 multiple-versions = "warn"

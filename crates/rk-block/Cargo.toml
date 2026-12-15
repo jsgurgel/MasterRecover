@@ -3,6 +3,7 @@ name = "rk-block"
 description = "Camada de blocos somente leitura do MasterRecover (imagens e dispositivos)"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 rust-version.workspace = true
 

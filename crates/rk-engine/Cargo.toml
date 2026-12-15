@@ -3,6 +3,7 @@ name = "rk-engine"
 description = "Sessão, protocolo e helper (processo de leitura de disco) do MasterRecover"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 rust-version.workspace = true
 

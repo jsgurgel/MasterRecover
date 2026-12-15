@@ -87,6 +87,7 @@ fn mutated_images_never_panic_or_hang() {
         "disk_gpt.img",
         "carve.img",
         "carve2.img",
+        "carve_text.img",
         "fmt_ntfs_ntfs.img",
         "fmt_fat32_fat32.img",
         "fmt_exfat_exfat.img",

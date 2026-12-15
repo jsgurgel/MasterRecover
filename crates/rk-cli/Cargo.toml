@@ -3,6 +3,7 @@ name = "rk-cli"
 description = "Interface de linha de comando do MasterRecover"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 rust-version.workspace = true
 

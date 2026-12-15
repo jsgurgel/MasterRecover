@@ -360,3 +360,44 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - Testes: tamanhos exatos com fechamentos tortos (`</HTML\n>`, HTML sem `</html>`, XML
   com instrução antes da raiz), estruturas que não fecham são ignoradas, e as medições
   anteriores do carving não mudaram (12/12 e 18/18, sem extras).
+
+## Verificação da Fase 2 — seção 18.6 (2026-12-15)
+
+Revisão de tudo o que entrou na Fase 2, com foco em entradas hostis (disco, imagem, pedido IPC).
+
+**Correções (negação de serviço):**
+- Office: os arquivos DOCX/XLSX/PPTX/ODF agora dividem um orçamento único de 64 MiB de
+  descompressão (antes eram 32 MiB *por parte*, e um ZIP com milhares de partes podia
+  pedir GiB de memória). Teste `many_parts_share_one_budget`.
+- Busca: o índice guardava o caminho completo de cada pasta; uma cadeia de 20 000 pastas
+  aninhadas (fácil de forjar num FS danificado) custava O(n²) memória. Agora cada caminho
+  guarda no máximo 2048 bytes (o fim, que é o que o usuário digita) e o total tem teto de
+  256 MiB. Teste `deep_chain_memory_is_bounded`.
+- Carving de texto: um disco cheio de texto com assinaturas a cada linha (MBOX, HTML)
+  media o mesmo trecho de texto de novo a cada assinatura (quadrático). Agora o fim do
+  trecho é lembrado durante a varredura, e cada formato valida o cabeçalho antes de medir.
+  Caso extremo de 32 MiB: 0,4 s. Teste `huge_text_with_signatures_everywhere_is_linear`.
+
+**Fuzzing (mutação aleatória, sem pânico e sem travamento em nenhum caso):**
+- Imagens de todos os FS e cenários (31 imagens, inclusive carving de texto): 17 000 execuções.
+- Contêineres E01/VHDX (cópia temporária alterada no lugar e reaberta): 14 000 execuções.
+- Parsers pequenos (Office, mapfile, $UsnJrnl, SMART ATA/NVMe, consulta de busca,
+  índice, traduções, relatório HTML/CSV): 70 000 execuções; a mais lenta, 38 ms.
+- IPC do helper (`ipc_fuzz.rs`): 100 000 pedidos malformados ou hostis para todos os
+  comandos, antes e depois de abrir uma imagem e varrer; nenhum pânico, nenhum caminho
+  fora do permitido aceito.
+
+**Ferramentas:**
+- `cargo clippy -D warnings` limpo em Linux e Windows (alvo `x86_64-pc-windows-gnu`).
+- `cargo audit`: 0 vulnerabilidades. 3 avisos, todos da pilha GTK do Tauri no Linux e sem
+  contato com dados do disco (chrono via serde_with, proc-macro-error via glib-macros,
+  glib 0.18 `VariantStrIter`).
+- `cargo deny check`: advisories, bans, licenses e sources OK. Crates internos marcados
+  `publish = false`; MPL-2.0 aceita só para 5 crates nomeados do Tauri/wry (sem
+  modificação); RUSTSEC-2024-0370 ignorado com justificativa em `deny.toml`.
+- `testdata/check_readonly.sh`: 31/31 imagens com SHA-256 igual antes e depois de todos os
+  comandos.
+- Nenhum log com dados do usuário: fora dos testes só há mensagens de erro na inicialização.
+
+**Limites conhecidos:** PST, $UsnJrnl e SMART foram testados só com dados sintéticos; a
+leitura SMART em disco real exige root/admin e não foi feita.
