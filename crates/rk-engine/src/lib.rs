@@ -399,7 +399,18 @@ impl Engine {
                     Err(e) => return err(format!("não foi possível desbloquear: {e}")),
                 }
             }
-            None => encrypted = encrypted_volumes(&src),
+            None => {
+                encrypted = encrypted_volumes(&src);
+                // BitLocker com a proteção suspensa: a chave está em claro, abre sem senha.
+                // (Um valor que não é texto não passa pela derivação de senha: é rápido.)
+                if let Some(v) = encrypted.iter().find(|v| v.kind == rk_crypt::Kind::BitLocker) {
+                    if let Ok((s, start)) = unlock_source(&src, &[0xFF], Some(v.start)) {
+                        src = s;
+                        unlocked = Some(start);
+                        encrypted.clear();
+                    }
+                }
+            }
         }
         let info = if unlocked.is_some() { src.info() } else { info };
         let table = rk_part::read_table(src.as_ref());
@@ -431,6 +442,10 @@ impl Engine {
             carve: None,
             unlocked,
         };
+        let mut warnings = table.warnings.clone();
+        if unlocked.is_some() && req.get("key").is_none() {
+            warnings.push("volume BitLocker com a proteção suspensa: aberto sem senha".to_string());
+        }
         let resp = json!({
             "unlocked": unlocked,
             "encrypted": encrypted.iter().map(|e| json!({ "start": e.start, "size": e.len, "kind": e.kind.label(), "label": e.label })).collect::<Vec<_>>(),
@@ -438,7 +453,7 @@ impl Engine {
             "source": { "path": info.path, "size": info.len_bytes, "kind": format!("{:?}", info.kind),
                         "rotational": info.rotational, "model": info.model },
             "scheme": format!("{:?}", table.scheme),
-            "warnings": table.warnings,
+            "warnings": warnings,
             "health": health.map(|h| json!({
                 "protocol": h.protocol, "failing": h.failing, "power_on_hours": h.power_on_hours,
                 "temperature_c": h.temperature_c, "reallocated": h.reallocated, "pending": h.pending,

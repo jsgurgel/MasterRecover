@@ -100,7 +100,18 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("senha incorreta (nenhum keyslot abriu)", "wrong password (no keyslot opened)", "contraseña incorrecta (ningún keyslot se abrió)"),
     ("não suportado: {}", "not supported: {0}", "no soportado: {0}"),
     ("cabeçalho LUKS danificado: {}", "damaged LUKS header: {0}", "encabezado LUKS dañado: {0}"),
-    ("o volume não é LUKS", "the volume is not LUKS", "el volumen no es LUKS"),
+    (
+        "o volume não é criptografado (LUKS ou BitLocker)",
+        "the volume is not encrypted (LUKS or BitLocker)",
+        "el volumen no está cifrado (LUKS o BitLocker)",
+    ),
+    (
+        "volume BitLocker com a proteção suspensa: aberto sem senha",
+        "BitLocker volume with protection suspended: opened without a password",
+        "volumen BitLocker con la protección suspendida: abierto sin contraseña",
+    ),
+    ("método de criptografia BitLocker {}", "BitLocker encryption method {0}", "método de cifrado BitLocker {0}"),
+    ("BitLocker do Windows Vista", "Windows Vista BitLocker", "BitLocker de Windows Vista"),
     (
         "nenhum volume criptografado (LUKS) nesta fonte",
         "no encrypted (LUKS) volume in this source",

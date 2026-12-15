@@ -1,15 +1,18 @@
 //! # rk-crypt
 //!
-//! Volumes criptografados com a chave do usuário. Hoje: **LUKS1 e LUKS2** (o padrão
-//! do Linux), lidos direto da imagem ou do disco, sem dm-crypt nem privilégios: o
-//! cabeçalho é interpretado aqui, a senha abre um keyslot (PBKDF2 ou Argon2), a chave
-//! mestra é conferida pelo digest e os setores são decifrados na leitura.
+//! Volumes criptografados com a chave do usuário: **LUKS1 e LUKS2** (o padrão do
+//! Linux) e **BitLocker** (Windows 7 em diante, inclusive To Go), lidos direto da
+//! imagem ou do disco, sem dm-crypt nem privilégios. LUKS: a senha abre um keyslot
+//! (PBKDF2 ou Argon2) e a chave mestra é conferida pelo digest. BitLocker: senha, chave
+//! de recuperação ou chave em claro abrem a VMK (AES-CCM, com MAC conferido), que abre a
+//! FVEK. Os setores são decifrados na leitura.
 //!
 //! Tudo é somente leitura. A senha e as chaves derivadas são apagadas da memória ao
 //! fim do uso (`zeroize`); a chave mestra fica só dentro da cifra AES.
 
 #![forbid(unsafe_code)]
 
+mod bitlocker;
 mod cipher;
 
 use std::sync::Arc;
@@ -41,6 +44,7 @@ const MAX_KEYSLOTS: usize = 32;
 pub enum Kind {
     Luks1,
     Luks2,
+    BitLocker,
 }
 
 impl Kind {
@@ -48,12 +52,17 @@ impl Kind {
         match self {
             Kind::Luks1 => "LUKS1",
             Kind::Luks2 => "LUKS2",
+            Kind::BitLocker => "BitLocker",
         }
     }
 }
 
-/// Reconhece um cabeçalho LUKS no início dos bytes dados.
+/// Reconhece um volume criptografado pelo primeiro setor (512 bytes; para LUKS
+/// bastam 8).
 pub fn detect_bytes(b: &[u8]) -> Option<Kind> {
+    if bitlocker::metadata_offsets(b).is_some() {
+        return Some(Kind::BitLocker);
+    }
     if b.get(..6)? != MAGIC1 {
         return None;
     }
@@ -64,9 +73,9 @@ pub fn detect_bytes(b: &[u8]) -> Option<Kind> {
     }
 }
 
-/// Reconhece um volume LUKS no início da fonte.
+/// Reconhece um volume criptografado no início da fonte.
 pub fn detect(src: &dyn BlockSource) -> Option<Kind> {
-    let mut b = [0u8; 8];
+    let mut b = [0u8; 512];
     src.read_exact_at(0, &mut b).ok()?;
     detect_bytes(&b)
 }
@@ -85,7 +94,7 @@ pub enum UnlockError {
 impl std::fmt::Display for UnlockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UnlockError::NotEncrypted => write!(f, "o volume não é LUKS"),
+            UnlockError::NotEncrypted => write!(f, "o volume não é criptografado (LUKS ou BitLocker)"),
             UnlockError::WrongKey => write!(f, "senha incorreta (nenhum keyslot abriu)"),
             UnlockError::Unsupported(s) => write!(f, "não suportado: {s}"),
             UnlockError::Corrupt(s) => write!(f, "cabeçalho LUKS danificado: {s}"),
@@ -467,31 +476,70 @@ fn open_luks2(src: &dyn BlockSource, pw: &[u8]) -> Result<Opened, UnlockError> {
 
 // ------------------------------------------------------------------ fonte decifrada
 
-/// O volume aberto: lê os dados decifrados.
-pub struct LuksSource {
+/// Volume LUKS aberto.
+struct LuksSource {
     inner: Arc<dyn BlockSource>,
     kind: Kind,
     o: Opened,
 }
 
-impl LuksSource {
+/// O volume aberto: lê os dados decifrados.
+pub struct CryptSource(Inner);
+
+enum Inner {
+    Luks(LuksSource),
+    BitLocker(bitlocker::Source),
+}
+
+impl CryptSource {
     pub fn kind(&self) -> Kind {
-        self.kind
-    }
-    /// Onde começam os dados cifrados no volume.
-    pub fn data_offset(&self) -> u64 {
-        self.o.offset
+        match &self.0 {
+            Inner::Luks(l) => l.kind,
+            Inner::BitLocker(_) => Kind::BitLocker,
+        }
     }
 }
 
-/// Abre o volume LUKS que começa no início de `src` com a senha.
-pub fn unlock(src: Arc<dyn BlockSource>, passphrase: &[u8]) -> Result<LuksSource, UnlockError> {
+/// Abre o volume que começa no início de `src` com a senha (no BitLocker, a senha ou
+/// a chave de recuperação de 48 dígitos; com a proteção suspensa, qualquer valor).
+pub fn unlock(src: Arc<dyn BlockSource>, passphrase: &[u8]) -> Result<CryptSource, UnlockError> {
     let kind = detect(src.as_ref()).ok_or(UnlockError::NotEncrypted)?;
     let o = match kind {
         Kind::Luks1 => open_luks1(src.as_ref(), passphrase)?,
         Kind::Luks2 => open_luks2(src.as_ref(), passphrase)?,
+        Kind::BitLocker => {
+            let o = bitlocker::open(src.as_ref(), passphrase)?;
+            return Ok(CryptSource(Inner::BitLocker(bitlocker::Source { inner: src, o })));
+        }
     };
-    Ok(LuksSource { inner: src, kind, o })
+    Ok(CryptSource(Inner::Luks(LuksSource { inner: src, kind, o })))
+}
+
+impl BlockSource for CryptSource {
+    fn sector_size(&self) -> u32 {
+        match &self.0 {
+            Inner::Luks(l) => l.sector_size(),
+            Inner::BitLocker(b) => b.inner.sector_size(),
+        }
+    }
+    fn len_bytes(&self) -> u64 {
+        match &self.0 {
+            Inner::Luks(l) => l.len_bytes(),
+            Inner::BitLocker(b) => b.inner.len_bytes(),
+        }
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ReadError> {
+        match &self.0 {
+            Inner::Luks(l) => l.read_at(offset, buf),
+            Inner::BitLocker(b) => b.read(offset, buf),
+        }
+    }
+    fn info(&self) -> SourceInfo {
+        match &self.0 {
+            Inner::Luks(l) => l.info(),
+            Inner::BitLocker(b) => b.inner.info(),
+        }
+    }
 }
 
 /// Maior leitura decifrada de uma vez (o resto vem em pedaços).
@@ -581,5 +629,38 @@ mod tests {
         assert_eq!(detect_bytes(b"LUKS\xba\xbe\x00\x01"), Some(Kind::Luks1));
         assert_eq!(detect_bytes(b"LUKS\xba\xbe\x00\x03"), None);
         assert_eq!(detect_bytes(b"LUK"), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod tests_mem {
+    use rk_block::{BlockSource, ReadError, SourceInfo, SourceKind};
+
+    pub(crate) struct Mem(pub(crate) Vec<u8>);
+    impl BlockSource for Mem {
+        fn sector_size(&self) -> u32 {
+            512
+        }
+        fn len_bytes(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<usize, ReadError> {
+            let o = usize::try_from(off).unwrap_or(usize::MAX).min(self.0.len());
+            let n = buf.len().min(self.0.len() - o);
+            buf[..n].copy_from_slice(&self.0[o..o + n]);
+            Ok(n)
+        }
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                path: "mem".into(),
+                kind: SourceKind::ImageFile,
+                len_bytes: self.0.len() as u64,
+                logical_sector_size: 512,
+                model: None,
+                serial: None,
+                rotational: None,
+            }
+        }
     }
 }

@@ -508,3 +508,19 @@ leitura SMART em disco real exige root/admin e não foi feita.
   pânico, a mais lenta 0,17 s.
 - Dependências novas (RustCrypto: `aes`, `pbkdf2`, `hmac`, `sha1`, `argon2`, `zeroize`):
   licenças MIT/Apache-2.0; `cargo deny` sem alertas.
+
+## BitLocker (2026-12-15)
+
+- Metadados FVE hostis: até 1 MiB; entradas lidas com tamanho conferido (mínimo 8, dentro
+  do bloco, até 4 096); toda leitura de campo com `get`; cabeçalho virtualizado e blocos de
+  metadados conferidos contra o fim do volume. Tenta as 3 cópias dos metadados.
+- Chaves: o MAC do AES-CCM é conferido (comparação sem desvio antecipado) antes de usar a
+  VMK e a FVEK; senha errada não produz chave "quase certa". Senha, hash inicial, estado do
+  stretch e chaves intermediárias em `Zeroizing`.
+- Custo: o stretch do BitLocker é fixo (1 048 576 SHA-256); no máximo um por protetor e por
+  cópia dos metadados. Sem senha, o app tenta só a chave em claro (valor que não é texto
+  não passa pelo stretch), então abrir um disco BitLocker não trava a interface.
+- Testes: as cinco imagens públicas do BitCracker (SHA-256 fixado no script de download;
+  só dados, nada executado), senha errada recusada, chave de recuperação, chave em claro
+  (protetor montado a partir da imagem real) e fuzzing dos metadados (100 execuções sem
+  pânico; a mais lenta 1,9 s, que são stretches legítimos de várias cópias).

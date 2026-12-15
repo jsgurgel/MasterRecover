@@ -200,7 +200,7 @@ const DICT = {
   "Relatório": ["Report", "Informe"],
   "Cancelar": ["Cancel", "Cancelar"],
   "Volume criptografado": ["Encrypted volume", "Volumen cifrado"],
-  "{label} está criptografado ({kind}). Digite a senha para analisar o conteúdo. A senha não é gravada em lugar nenhum.": ["{label} is encrypted ({kind}). Type the password to analyze its contents. The password is not stored anywhere.", "{label} está cifrado ({kind}). Escriba la contraseña para analizar el contenido. La contraseña no se guarda en ningún lugar."],
+  "{label} está criptografado ({kind}). Digite a senha (no BitLocker também serve a chave de recuperação de 48 dígitos) para analisar o conteúdo. Ela não é gravada em lugar nenhum.": ["{label} is encrypted ({kind}). Type the password (for BitLocker, the 48-digit recovery key also works) to analyze its contents. It is not stored anywhere.", "{label} está cifrado ({kind}). Escriba la contraseña (en BitLocker también sirve la clave de recuperación de 48 dígitos) para analizar el contenido. No se guarda en ningún lugar."],
   "Sem a senha, os dados do volume criptografado continuam cifrados: quase nada será encontrado.": ["Without the password, the encrypted volume's data stays encrypted: almost nothing will be found.", "Sin la contraseña, los datos del volumen cifrado siguen cifrados: casi nada será encontrado."],
   "Senha": ["Password", "Contraseña"],
   "Continuar sem a senha": ["Continue without the password", "Continuar sin la contraseña"],

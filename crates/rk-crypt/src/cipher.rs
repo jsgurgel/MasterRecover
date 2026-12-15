@@ -8,16 +8,16 @@ use sha2::{Digest, Sha256};
 
 /// AES com o tamanho de chave que vier.
 #[derive(Clone)]
-enum Aes {
+pub(crate) enum Aes {
     A128(Box<Aes128>),
     A192(Box<Aes192>),
     A256(Box<Aes256>),
 }
 
-type Block = GenericArray<u8, aes::cipher::consts::U16>;
+pub(crate) type Block = GenericArray<u8, aes::cipher::consts::U16>;
 
 impl Aes {
-    fn new(key: &[u8]) -> Option<Aes> {
+    pub(crate) fn new(key: &[u8]) -> Option<Aes> {
         Some(match key.len() {
             16 => Aes::A128(Box::new(Aes128::new_from_slice(key).ok()?)),
             24 => Aes::A192(Box::new(Aes192::new_from_slice(key).ok()?)),
@@ -25,14 +25,14 @@ impl Aes {
             _ => return None,
         })
     }
-    fn encrypt(&self, b: &mut Block) {
+    pub(crate) fn encrypt(&self, b: &mut Block) {
         match self {
             Aes::A128(c) => c.encrypt_block(b),
             Aes::A192(c) => c.encrypt_block(b),
             Aes::A256(c) => c.encrypt_block(b),
         }
     }
-    fn decrypt_many(&self, blocks: &mut [Block]) {
+    pub(crate) fn decrypt_many(&self, blocks: &mut [Block]) {
         match self {
             Aes::A128(c) => c.decrypt_blocks(blocks),
             Aes::A192(c) => c.decrypt_blocks(blocks),
@@ -147,7 +147,7 @@ impl SectorCipher {
     }
 }
 
-fn xor(a: &mut Block, b: &Block) {
+pub(crate) fn xor(a: &mut Block, b: &Block) {
     for (x, y) in a.iter_mut().zip(b.iter()) {
         *x ^= y;
     }

@@ -156,7 +156,7 @@ async function unlockIfEncrypted(r, path) {
   let error = "";
   for (;;) {
     const key = await passwordBox(t("Volume criptografado"),
-      t("{label} está criptografado ({kind}). Digite a senha para analisar o conteúdo. A senha não é gravada em lugar nenhum.", { label: enc.label, kind: enc.kind }), error);
+      t("{label} está criptografado ({kind}). Digite a senha (no BitLocker também serve a chave de recuperação de 48 dígitos) para analisar o conteúdo. Ela não é gravada em lugar nenhum.", { label: enc.label, kind: enc.kind }), error);
     if (key === null) {
       r.warnings = [...(r.warnings || []), t("Sem a senha, os dados do volume criptografado continuam cifrados: quase nada será encontrado.")];
       return r;

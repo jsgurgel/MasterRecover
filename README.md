@@ -28,6 +28,7 @@ cargo test --workspace
 ./testdata/measure_hfsplus.sh      # HFS+: 600 arquivos e arquivo com extents extras (volume de make_hfsplus.py)
 ./testdata/gen_luks.sh             # LUKS1/LUKS2 com excluídos (cryptsetup em modo offline, sem root)
 ./testdata/measure_luks.sh         # excluídos de dentro dos volumes LUKS, com a senha
+./testdata/get_bitlocker.sh        # baixa imagens BitLocker reais (Windows 7/8/10) do projeto BitCracker
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -60,7 +61,7 @@ rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
 rk image <fonte> --out <pasta> [--name N]     # copia para N.img + N.map (setores ruins tolerados; retoma)
-rk scan <fonte> --key-file <arquivo>          # volume LUKS: analisa os dados decifrados (`-` lê a senha da entrada)
+rk scan <fonte> --key-file <arquivo>          # LUKS/BitLocker: analisa os dados decifrados (`-` lê a senha da entrada)
 ```
 
 Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
@@ -220,7 +221,7 @@ receber dados. Os demais aparecem com o nome e ficam para a varredura por assina
 caminho do journal tem teste sintético; **falta medir com um disco real do macOS**.
 Arquivos com a compressão do HFS+ (decmpfs) aparecem sem conteúdo.
 
-## Volumes criptografados (LUKS)
+## Volumes criptografados (LUKS e BitLocker)
 
 Volumes **LUKS1 e LUKS2** (o padrão do Linux) abrem com a senha do usuário, direto da
 imagem ou do disco: o app interpreta o cabeçalho, deriva a chave (PBKDF2 ou Argon2i/id),
@@ -237,8 +238,20 @@ setor de 4096, LUKS2 AES-128, LUKS1 XTS e LUKS1 CBC-ESSIV, e um disco GPT com o 
 partição 1): os dados decifrados são idênticos byte a byte à imagem original, e os
 excluídos voltam 11/11 em cada um (ext4, Btrfs, NTFS, exFAT e FAT32 dentro do LUKS).
 Ficam de fora: reencriptação em andamento, cifras que não sejam AES, tokens (TPM/FIDO2) e
-LVM dentro do LUKS. **BitLocker** e as **Volume Shadow Copies** do Windows ainda não são
-lidos.
+LVM dentro do LUKS.
+
+**BitLocker** (Windows 7 em diante, inclusive BitLocker To Go em pendrives) abre com a
+senha ou com a chave de recuperação de 48 dígitos, digitadas no mesmo campo. Com a
+proteção suspensa (chave em claro no disco), abre sozinho. Métodos: AES-CBC 128/256 com o
+difusor "Elephant" (Windows 7), AES-CBC (Windows 8) e AES-XTS 128/256 (Windows 10 em
+diante); o MAC do AES-CCM confere cada chave antes de usar. Os blocos de metadados leem
+como zeros e o início do volume vem da cópia guardada pelo BitLocker, como no Windows;
+volume com a criptografia pela metade é lido em claro a partir de onde ela parou.
+Testado com as cinco imagens públicas do projeto BitCracker (`get_bitlocker.sh`): Windows 7
+(CBC com difusor), Windows 8 (CBC) e Windows 10 (CBC compatível e XTS, senha curta e
+longa), todas abrem com a senha e decifram em FAT32/NTFS válidos; a chave de recuperação
+publicada abre a do Windows 10. Ficam de fora: BitLocker do Vista, TPM e chave de
+inicialização (.BEK). As **Volume Shadow Copies** ainda não são lidas.
 
 ## Partições perdidas
 
@@ -257,7 +270,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
 - `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs e HFS+.
 - `crates/rk-carve`: carving com validação estrutural.
-- `crates/rk-crypt`: volumes LUKS1/LUKS2 abertos com a senha (decifra na leitura).
+- `crates/rk-crypt`: volumes LUKS1/LUKS2 e BitLocker abertos com a senha (decifra na leitura).
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
 - `.github/workflows/ci.yml`: clippy com lints de segurança, testes em Linux e Windows, checagem de imagens, cargo-deny e cargo-audit.
