@@ -124,3 +124,22 @@ fn symlinks_in_destination_are_not_followed() {
     assert_eq!(rep.failed.len(), 1);
     assert!(fs::read_dir(&victim).unwrap().count() == 1);
 }
+
+/// Regressão: um arquivo cujo conteúdo não se sabe onde está (NTFS comprimido, ou só
+/// no histórico $UsnJrnl) era exportado como arquivo vazio, sem falha. Agora falha.
+#[test]
+fn file_without_content_is_a_failure_not_an_empty_file() {
+    let base = std::env::temp_dir().join(format!("rk-export-none-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let mut gone = entry(1, Some(0), "sumiu.docx", false);
+    gone.content = Content::None;
+    gone.size = 1234;
+    let res = ScanResult { entries: vec![entry(0, None, "raiz", true), gone], warnings: vec![], stopped_at: None };
+    let rep = export(&Mem(vec![]), &info(), &res, &[1], &base).unwrap();
+    assert_eq!(rep.exported.len(), 0);
+    assert_eq!(rep.failed.len(), 1);
+    assert!(rep.failed[0].1.contains("não localizado"), "{:?}", rep.failed);
+    assert!(!base.join("raiz").join("sumiu.docx").exists());
+    let _ = fs::remove_dir_all(&base);
+}

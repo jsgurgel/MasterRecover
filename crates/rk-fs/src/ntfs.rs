@@ -392,7 +392,205 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
     let get = |n: u64| records.get(usize::try_from(n).ok()?).and_then(Option::as_ref);
     let iter = records.iter().enumerate().filter_map(|(i, r)| Some((i as u64, r.as_ref()?)));
     build_tree(&mut res, "[NTFS]", iter, &get, &boot, src.len_bytes(), &Alloc::Bitmap(bitmap.as_ref()));
+    add_usn_history(src, &boot, &records, &mut res);
     Some(res)
+}
+
+// ------------------------------------------------------------------ $UsnJrnl
+
+/// Quanto do fim do $J lemos (o diário é circular; o mais recente fica no fim).
+const USN_MAX_READ: u64 = 64 * 1024 * 1024;
+/// Teto de eventos guardados.
+const USN_MAX_EVENTS: usize = 200_000;
+const USN_REASON_FILE_DELETE: u32 = 0x0000_0200;
+
+/// Um evento do diário de alterações do NTFS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsnEvent {
+    pub file_rec: u64,
+    pub file_seq: u16,
+    pub parent_rec: u64,
+    pub time: Option<i64>,
+    pub reason: u32,
+    pub is_dir: bool,
+    pub name: String,
+}
+
+/// Decodifica registros USN_RECORD v2/v3 de um trecho do $J. Áreas zeradas
+/// (esparsas ou fim de página) e lixo são pulados de 8 em 8 bytes.
+pub fn parse_usn(data: &[u8], out: &mut Vec<UsnEvent>) {
+    let mut pos = 0usize;
+    while let Some(rest) = data.get(pos..) {
+        if rest.len() < 60 || out.len() >= USN_MAX_EVENTS {
+            return;
+        }
+        match usn_record(rest) {
+            Some((ev, len)) => {
+                out.push(ev);
+                pos = pos.saturating_add(len);
+            }
+            None => pos = pos.saturating_add(8),
+        }
+    }
+}
+
+fn usn_record(b: &[u8]) -> Option<(UsnEvent, usize)> {
+    let len = usize::try_from(u32_at(b, 0)?).ok()?;
+    let major = u16_at(b, 4)?;
+    if len < 60 || len % 8 != 0 || len > 4096 || len > b.len() {
+        return None;
+    }
+    let r = bytes_at(b, 0, len)?;
+    // (file ref, pai, timestamp, motivo, atributos, tam. do nome, offset do nome)
+    let (fref, pref, ts, reason, attrs, nlen, noff) = match major {
+        2 => (u64_at(r, 8)?, u64_at(r, 16)?, u64_at(r, 32)?, u32_at(r, 40)?, u32_at(r, 52)?, u16_at(r, 56)?, u16_at(r, 58)?),
+        // v3: referências de 128 bits; os 64 bits baixos bastam no NTFS.
+        3 => (u64_at(r, 8)?, u64_at(r, 24)?, u64_at(r, 48)?, u32_at(r, 56)?, u32_at(r, 68)?, u16_at(r, 72)?, u16_at(r, 74)?),
+        _ => return None,
+    };
+    let (nlen, noff) = (usize::from(nlen), usize::from(noff));
+    let min_off = if major == 2 { 60 } else { 76 };
+    if nlen == 0 || nlen % 2 != 0 || noff < min_off || noff.checked_add(nlen)? > len {
+        return None;
+    }
+    let name = utf16le(bytes_at(r, noff, nlen)?);
+    if name.is_empty() || name.contains('\0') {
+        return None;
+    }
+    let ev = UsnEvent {
+        file_rec: fref & 0x0000_FFFF_FFFF_FFFF,
+        file_seq: u16::try_from(fref >> 48).unwrap_or(0),
+        parent_rec: pref & 0x0000_FFFF_FFFF_FFFF,
+        time: filetime_to_unix(ts),
+        reason,
+        is_dir: attrs & 0x10 != 0,
+        name,
+    };
+    Some((ev, len))
+}
+
+/// Lê o fim do fluxo $J do $UsnJrnl (registro em $Extend).
+fn read_usn_journal(src: &dyn BlockSource, boot: &Boot, records: &[Option<Record>]) -> Option<Vec<u8>> {
+    let jr = records
+        .iter()
+        .flatten()
+        .find(|r| r.base == 0 && best_name(&r.names).is_some_and(|n| n.name == "$UsnJrnl" && n.parent_rec == 11))?;
+    let mut parts: Vec<&DataAttr> = jr.data.iter().filter(|d| d.name == "$J").collect();
+    parts.sort_by_key(|d| d.start_vcn);
+    let mut runs: Vec<(Option<u64>, u64)> = parts.iter().flat_map(|d| d.runs.iter().copied()).collect();
+    // Só os trechos alocados do fim, até USN_MAX_READ.
+    let mut budget = USN_MAX_READ / boot.cluster_size.max(1);
+    let mut tail: Vec<(Option<u64>, u64)> = Vec::new();
+    while let Some((lcn, n)) = runs.pop() {
+        if budget == 0 {
+            break;
+        }
+        let Some(l) = lcn else { continue };
+        let take = n.min(budget);
+        tail.push((Some(l.checked_add(n - take)?), take));
+        budget -= take;
+    }
+    tail.reverse();
+    let total: u64 = tail.iter().map(|r| r.1).sum::<u64>().checked_mul(boot.cluster_size)?;
+    read_runs(src, boot, &tail, total)
+}
+
+/// Exclusões registradas no $UsnJrnl cujo arquivo não aparece mais na MFT com esse
+/// nome: ficam em "[Histórico do $UsnJrnl]", reproduzindo as pastas de origem.
+/// Não têm conteúdo localizável (a exportação recusa); mostram o que existiu e quando.
+fn add_usn_history(src: &dyn BlockSource, boot: &Boot, records: &[Option<Record>], res: &mut ScanResult) {
+    let Some(data) = read_usn_journal(src, boot, records) else { return };
+    let mut events = Vec::new();
+    parse_usn(&data, &mut events);
+    let rec = |n: u64| records.get(usize::try_from(n).ok()?).and_then(Option::as_ref);
+    let mut gone: Vec<&UsnEvent> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for ev in events.iter().rev().filter(|e| e.reason & USN_REASON_FILE_DELETE != 0 && !e.is_dir) {
+        if !seen.insert((ev.file_rec, ev.file_seq, ev.name.clone())) {
+            continue;
+        }
+        // Ainda na MFT com o mesmo nome (o registro não foi reaproveitado): já listado.
+        let still = rec(ev.file_rec).is_some_and(|r| r.names.iter().any(|n| n.name == ev.name));
+        if !still {
+            gone.push(ev);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    let root = res.entries.len();
+    res.entries.push(Entry {
+        id: root,
+        parent: Some(0),
+        name: "[Histórico do $UsnJrnl]".into(),
+        is_dir: true,
+        size: 0,
+        mtime: None,
+        origin: Origin::Deleted,
+        confidence: Confidence::Low,
+        content: Content::None,
+        source: "usnjrnl".into(),
+    });
+    let mut folders: HashMap<Vec<String>, usize> = HashMap::new();
+    for ev in gone.into_iter().rev() {
+        // Caminho da pasta de origem pelos nomes na MFT (até a raiz, registro 5).
+        let mut path = Vec::new();
+        let mut cur = ev.parent_rec;
+        for _ in 0..64 {
+            if cur == 5 {
+                break;
+            }
+            let Some(n) = rec(cur).and_then(|r| best_name(&r.names)) else {
+                path.clear();
+                path.push(format!("pasta {}", ev.parent_rec));
+                break;
+            };
+            path.push(n.name.clone());
+            cur = n.parent_rec;
+        }
+        path.reverse();
+        let mut parent = root;
+        for k in 1..=path.len() {
+            let key = path.get(..k).unwrap_or_default().to_vec();
+            parent = match folders.get(&key) {
+                Some(&id) => id,
+                None => {
+                    let id = res.entries.len();
+                    res.entries.push(Entry {
+                        id,
+                        parent: Some(parent),
+                        name: key.last().cloned().unwrap_or_default(),
+                        is_dir: true,
+                        size: 0,
+                        mtime: None,
+                        origin: Origin::Deleted,
+                        confidence: Confidence::Low,
+                        content: Content::None,
+                        source: "usnjrnl".into(),
+                    });
+                    folders.insert(key, id);
+                    id
+                }
+            };
+        }
+        let id = res.entries.len();
+        res.entries.push(Entry {
+            id,
+            parent: Some(parent),
+            name: ev.name.clone(),
+            is_dir: false,
+            size: 0,
+            mtime: ev.time,
+            origin: Origin::Deleted,
+            confidence: Confidence::Low,
+            content: Content::None,
+            source: "usnjrnl".into(),
+        });
+    }
+    res.warnings.push(format!(
+        "$UsnJrnl: {} exclusão(ões) de arquivos que não estão mais na MFT (só nome e data, sem conteúdo)",
+        res.entries.iter().filter(|e| e.source == "usnjrnl" && !e.is_dir).count()
+    ));
 }
 
 /// Como saber se um cluster está ocupado hoje.
@@ -871,5 +1069,57 @@ mod tests {
         find_records(&buf, 0, &mut out);
         assert_eq!(out, vec![0]);
         assert_eq!(record_header(&buf), Some((1024, 512, 42)));
+    }
+
+    #[allow(clippy::indexing_slicing)]
+    fn usn_v2(name: &str, fref: u64, reason: u32) -> Vec<u8> {
+        let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let len = (60 + units.len()).div_ceil(8) * 8;
+        let mut r = vec![0u8; len];
+        r[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+        r[4..6].copy_from_slice(&2u16.to_le_bytes());
+        r[8..16].copy_from_slice(&fref.to_le_bytes());
+        r[16..24].copy_from_slice(&5u64.to_le_bytes());
+        r[32..40].copy_from_slice(&132_000_000_000_000_000u64.to_le_bytes());
+        r[40..44].copy_from_slice(&reason.to_le_bytes());
+        r[56..58].copy_from_slice(&(units.len() as u16).to_le_bytes());
+        r[58..60].copy_from_slice(&60u16.to_le_bytes());
+        r[60..60 + units.len()].copy_from_slice(&units);
+        r
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn usn_records_parse_and_skip_garbage() {
+        let mut data = vec![0u8; 64]; // área esparsa/zerada
+        data.extend(usn_v2("relatório.docx", (3u64 << 48) | 70, USN_REASON_FILE_DELETE | 0x8000_0000));
+        data.extend([0xAB; 24]); // lixo
+        data.extend(usn_v2("b.txt", 71, 0x100));
+        let mut ev = Vec::new();
+        parse_usn(&data, &mut ev);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].name, "relatório.docx");
+        assert_eq!((ev[0].file_rec, ev[0].file_seq, ev[0].parent_rec), (70, 3, 5));
+        assert!(ev[0].reason & USN_REASON_FILE_DELETE != 0);
+        assert!(ev[0].time.is_some());
+        assert_eq!(ev[1].name, "b.txt");
+        // Nome fora do registro: recusado.
+        let mut bad = usn_v2("x.txt", 1, 0);
+        bad[56..58].copy_from_slice(&400u16.to_le_bytes());
+        let mut ev = Vec::new();
+        parse_usn(&bad, &mut ev);
+        assert!(ev.is_empty());
+        // Lixo aleatório não entra em pânico.
+        let mut x: u64 = 7;
+        let junk: Vec<u8> = (0..65536)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let mut ev = Vec::new();
+        parse_usn(&junk, &mut ev);
     }
 }

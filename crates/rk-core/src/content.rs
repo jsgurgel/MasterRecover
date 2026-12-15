@@ -15,12 +15,16 @@ pub enum ContentError {
         expected: u64,
         got: u64,
     },
+    /// Não se sabe onde está o conteúdo (ex.: NTFS comprimido/criptografado, ou
+    /// arquivo que só aparece no histórico $UsnJrnl). Exportar daria um arquivo falso.
+    Missing,
 }
 
 impl std::fmt::Display for ContentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ContentError::Read(e) => write!(f, "leitura: {e}"),
+            ContentError::Missing => write!(f, "conteúdo não localizado no disco"),
             ContentError::Write(e) => write!(f, "gravação: {e}"),
             ContentError::Incomplete { expected, got } => {
                 write!(f, "conteúdo incompleto: esperado {expected} bytes, obtido {got}")
@@ -38,6 +42,7 @@ pub fn copy_content(src: &dyn BlockSource, entry: &Entry, out: &mut dyn Write, m
     let want = entry.size.min(max);
     let mut written: u64 = 0;
     match &entry.content {
+        Content::None if !entry.is_dir => return Err(ContentError::Missing),
         Content::None => {}
         Content::Inline(data) => {
             let n = usize::try_from(want).unwrap_or(usize::MAX).min(data.len());

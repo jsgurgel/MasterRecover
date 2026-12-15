@@ -289,6 +289,11 @@ pub fn export_with(
         if !ok {
             continue;
         }
+        // Sem conteúdo localizável: falha explícita, sem criar um arquivo vazio enganoso.
+        if !entry.is_dir && matches!(entry.content, crate::model::Content::None) {
+            report.failed.push((id, ContentError::Missing.to_string()));
+            continue;
+        }
         let (path, file) = match create_unique(&dir, &file_name).and_then(|(p, f)| {
             give_to_owner(&p, opts)?;
             Ok((p, f))

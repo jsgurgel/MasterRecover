@@ -75,6 +75,13 @@ baixa.
 Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
 zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
 
+## Histórico do NTFS ($UsnJrnl)
+
+Se o volume NTFS tem o diário de alterações ativo (o padrão no Windows), as exclusões
+registradas nele cujos arquivos já não estão na MFT aparecem em "[Histórico do $UsnJrnl]".
+Elas vêm com nome, pasta de origem e data. Não há conteúdo localizável, e a exportação
+desses itens falha com uma mensagem clara em vez de gerar um arquivo vazio.
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de

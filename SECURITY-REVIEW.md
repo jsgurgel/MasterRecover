@@ -222,3 +222,17 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - Sem volume falso: as cópias de segurança do boot e o que está dentro de volumes
   reconhecidos são descartados. Nenhuma das 24 imagens de teste normais gerou partição
   perdida.
+
+## $UsnJrnl e exportação sem conteúdo (2026-12-15)
+
+- **Bug corrigido:** um arquivo sem conteúdo localizável (NTFS comprimido ou criptografado)
+  era exportado como arquivo vazio e contado como sucesso. Agora a exportação recusa com
+  "conteúdo não localizado no disco" e não cria arquivo. O teste de regressão está em
+  `export_safety.rs`.
+- **$UsnJrnl:** são lidos no máximo os 64 MiB alocados do fim do fluxo `$J` e guardados
+  no máximo 200 mil eventos. Cada registro é validado: versão 2 ou 3, tamanho múltiplo de 8
+  e até 4 KiB, nome dentro do registro e sem NUL. O que não passa é pulado de 8 em 8 bytes.
+  O caminho de origem é montado pelos nomes da MFT, com no máximo 64 níveis (sem laço).
+  Os nomes viram componentes de exportação e passam pela mesma higienização dos demais.
+- **Não verificado:** os testes usam registros sintéticos. O ntfs-3g não grava o
+  `$UsnJrnl`, então falta conferir com um diário gerado pelo Windows.
