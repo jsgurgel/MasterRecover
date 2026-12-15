@@ -97,7 +97,7 @@ pub fn category(name: &str) -> &'static str {
         "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "heif" | "webp" | "tif" | "tiff" | "avif" | "cr2" | "cr3" | "nef" | "arw"
         | "dng" | "raw" | "svg" | "ico" => "fotos",
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "txt" | "rtf" | "csv" | "md" | "epub"
-        | "html" | "htm" | "xml" | "json" | "sqlite" | "db" => "documentos",
+        | "html" | "htm" | "xml" | "json" | "sqlite" | "db" | "vcf" | "ics" => "documentos",
         "mp4" | "mov" | "avi" | "mkv" | "webm" | "3gp" | "m4v" | "wmv" | "mpg" | "mpeg" | "flv" => "videos",
         "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "wma" | "opus" => "audio",
         "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "apk" | "jar" | "iso" => "compactados",
@@ -114,7 +114,7 @@ fn mime(name: &str) -> &'static str {
         "gif" => "image/gif",
         "bmp" => "image/bmp",
         "webp" => "image/webp",
-        "txt" | "csv" | "md" | "log" | "ini" | "json" | "xml" | "html" | "htm" => "text/plain",
+        "txt" | "csv" | "md" | "log" | "ini" | "json" | "xml" | "html" | "htm" | "eml" | "mbox" | "vcf" | "ics" => "text/plain",
         "svg" => "image/svg+xml",
         "avif" => "image/avif",
         "ico" => "image/x-icon",

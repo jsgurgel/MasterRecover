@@ -1020,6 +1020,31 @@ pub(crate) fn midi(r: &Reader<'_>) -> Option<Hit> {
     None
 }
 
+// ------------------------------------------------------------------ PST/OST
+
+/// Outlook (MS-PST 2.2.2.6). O cabeçalho guarda o tamanho do arquivo (`ibFileEof`) e um
+/// CRC dos 471 bytes a partir do offset 8 (CRC-32 sem inversão inicial nem final).
+pub(crate) fn pst(r: &Reader<'_>) -> Option<Hit> {
+    let client = r.bytes(8, 2)?;
+    let ext = match client.as_slice() {
+        b"SM" => "pst",
+        b"SO" => "ost",
+        _ => return None,
+    };
+    let ver = r.le16(10)?;
+    let eof = match ver {
+        14 | 15 => u64::from(r.le32(0xA8)?),
+        23 | 36 => r.le64(0xB8)?,
+        _ => return None,
+    };
+    // bPlatformCreate e bPlatformAccess valem 0x01; o primeiro AMap fica em 0x4400.
+    if r.u8(14)? != 1 || r.u8(15)? != 1 || eof < 0x4600 || eof > r.max {
+        return None;
+    }
+    let crc = crate::crc32_update(0, &r.bytes(8, 471)?);
+    Some(Hit { len: eof, ext, strong: crc == r.le32(4)? })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

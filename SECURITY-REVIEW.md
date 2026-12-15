@@ -347,3 +347,16 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - Relatório: rótulos traduzidos passam pelo mesmo `esc` (HTML) e `cell` (CSV).
 - Verificado num navegador headless (Chrome) com o Tauri simulado: os três idiomas na
   carga e a troca ao vivo; e pelo helper: erros, volumes, partições e relatório em es/en.
+
+## Carving de texto e PST (2026-12-15)
+
+- Texto: leitura em blocos de 64 KiB até o primeiro byte que não é texto; para validar, só
+  o começo e o fim (até 256 KiB cada) ficam na memória, mesmo num MBOX de vários GiB.
+  vCard e iCalendar (teto de 64 MiB) leem o texto inteiro, com no máximo 100 000 blocos.
+- Toda busca e fatia usa `get`/`checked_add`; cabeçalhos de e-mail têm teto de 2000 linhas.
+- PST/OST: tamanho do cabeçalho (`ibFileEof`) limitado à janela do formato e ao disco;
+  só versões conhecidas (14, 15, 23, 36). O CRC do cabeçalho define a confiança e não
+  aceita nem recusa sozinho. **Sem PST real para testar** (só cabeçalho sintético).
+- Testes: tamanhos exatos com fechamentos tortos (`</HTML\n>`, HTML sem `</html>`, XML
+  com instrução antes da raiz), estruturas que não fecham são ignoradas, e as medições
+  anteriores do carving não mudaram (12/12 e 18/18, sem extras).

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod more;
+mod text;
 
 use rk_block::{BlockSource, CachedSource};
 use rk_core::{Confidence, Content, Entry, Origin, Run, ScanResult};
@@ -221,6 +222,23 @@ const FORMATS: &[Format] = &[
     Format { magic: b"\x30\x26\xB2\x75\x8E\x66\xCF\x11", at: 0, max: 64 * 1024 * MIB, parse: more::asf },
     Format { magic: b"FLV\x01", at: 0, max: 64 * 1024 * MIB, parse: more::flv },
     Format { magic: b"MThd\0\0\0\x06", at: 0, max: 64 * MIB, parse: more::midi },
+    Format { magic: b"!BDN", at: 0, max: 64 * 1024 * MIB, parse: more::pst },
+    // Texto (crates/rk-carve/src/text.rs)
+    Format { magic: b"<!DOCTYPE html", at: 0, max: 64 * MIB, parse: text::html },
+    Format { magic: b"<!DOCTYPE HTML", at: 0, max: 64 * MIB, parse: text::html },
+    Format { magic: b"<!doctype html", at: 0, max: 64 * MIB, parse: text::html },
+    Format { magic: b"<html", at: 0, max: 64 * MIB, parse: text::html },
+    Format { magic: b"<HTML", at: 0, max: 64 * MIB, parse: text::html },
+    Format { magic: b"<?xml version=", at: 0, max: 256 * MIB, parse: text::xml },
+    Format { magic: b"\xEF\xBB\xBF<?xml version=", at: 0, max: 256 * MIB, parse: text::xml },
+    Format { magic: b"Return-Path: ", at: 0, max: 256 * MIB, parse: text::eml },
+    Format { magic: b"Received: ", at: 0, max: 256 * MIB, parse: text::eml },
+    Format { magic: b"Delivered-To: ", at: 0, max: 256 * MIB, parse: text::eml },
+    Format { magic: b"MIME-Version: ", at: 0, max: 256 * MIB, parse: text::eml },
+    Format { magic: b"From: ", at: 0, max: 256 * MIB, parse: text::eml },
+    Format { magic: b"From ", at: 0, max: 16 * 1024 * MIB, parse: text::mbox },
+    Format { magic: b"BEGIN:VCARD", at: 0, max: 64 * MIB, parse: text::vcard },
+    Format { magic: b"BEGIN:VCALENDAR", at: 0, max: 64 * MIB, parse: text::ical },
 ];
 
 // ------------------------------------------------------------------ parsers

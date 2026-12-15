@@ -15,6 +15,7 @@ cargo test --workspace
 ./testdata/gen_all.sh              # gera imagens de teste (sem root; usa udisks e ntfs-3g)
 ./testdata/measure_recovery.sh     # taxa de recuperação dos excluídos (hash idêntico)
 ./testdata/measure_carving.sh      # taxa de acerto e falsos positivos do carving
+./testdata/measure_carving_text.sh # carving de HTML, XML, e-mail, vCard e iCalendar
 ./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
 ./testdata/gen_formatted.sh        # cópias formatadas (NTFS/FAT32/exFAT, mesmo FS e FS diferente)
 ./testdata/gen_lostparts.sh        # disco com 4 partições e a tabela de partições apagada
@@ -76,6 +77,27 @@ baixa.
 
 Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
 zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
+
+## Carving (varredura profunda)
+
+Acha arquivos pelo conteúdo, sem depender do sistema de arquivos. Cada achado passa por um
+validador da estrutura do formato, que também dá o tamanho exato; com checksum (CRC) o
+estado é "ótima". Como o PhotoRec, segue os blocos indiretos do ext2/3 no meio dos dados.
+33 famílias:
+
+- **Fotos e imagens:** JPEG, PNG, GIF, BMP, TIFF e RAW de câmera (CR2, NEF, ARW, DNG),
+  HEIC/AVIF/CR3, WebP, PSD, SVG.
+- **Documentos:** PDF, DOCX/XLSX/PPTX/ODF/EPUB, DOC/XLS/PPT (OLE2), RTF, HTML, XML, SQLite,
+  vCard, iCalendar.
+- **Áudio e vídeo:** MP3, WAV, FLAC, Ogg (Vorbis/Opus), MIDI, MP4/MOV/M4A/3GP, AVI,
+  MKV/WebM, WMV/WMA, FLV.
+- **Compactados:** ZIP (e APK/JAR), RAR, 7z, gzip, bzip2, xz, tar.
+- **E-mail:** PST/OST, EML, MBOX, MSG.
+
+Formatos de texto acabam onde o texto acaba (o resto do último cluster vem zerado do
+sistema de arquivos) e precisam fechar a estrutura (`</html>`, cabeçalhos de e-mail,
+`END:VCARD`…). Medido com 138 páginas HTML/XML reais de `/usr/share/doc`: 138 com hash
+idêntico e nenhum falso positivo.
 
 ## Formatos de imagem
 
