@@ -85,6 +85,15 @@ setores ilegíveis ficam zerados na imagem. O mapa (`.map`, no formato do ddresc
 estado: escolher a mesma pasta continua a cópia de onde parou. Terminada a cópia, a
 recuperação é feita a partir da imagem, sem desgastar mais o disco.
 
+## Saúde do disco (SMART)
+
+Ao abrir um disco, o app lê o SMART, que é só leitura: no ATA, o SMART READ DATA; no
+NVMe, a página de log 02h. Se o disco prevê falha, tem setores realocados, pendentes ou
+incorrigíveis, ou se o SSD registrou erros de mídia, aparece um aviso em vermelho
+recomendando copiar o disco para uma imagem antes de varrê-lo. `rk info` mostra o mesmo.
+A leitura exige privilégio, e alguns adaptadores USB não repassam o comando; nesses casos
+não há informação.
+
 ## Histórico do NTFS ($UsnJrnl)
 
 Se o volume NTFS tem o diário de alterações ativo (o padrão no Windows), as exclusões

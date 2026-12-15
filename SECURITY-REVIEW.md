@@ -255,3 +255,18 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
   cruzando blocos, interrompe e retoma a cópia, e tenta um link no lugar da imagem. Também
   testado de ponta a ponta pelo helper real.
 - **Não verificado:** disco físico com defeito real (exige root e hardware).
+
+## SMART (2026-12-15)
+
+- **Só comandos de leitura:** ATA PASS-THROUGH(16) com SMART READ DATA (B0h/D0h, PIO de
+  entrada), NVMe Get Log Page 02h e, no Windows, `IOCTL_STORAGE_PREDICT_FAILURE` e
+  `IOCTL_STORAGE_QUERY_PROPERTY` (protocolo NVMe, página de log). Nenhum comando grava ou
+  muda o disco.
+- **`unsafe` restrito:** o código fica em `smart::sys` (Linux) e `windisk.rs`. As
+  estruturas são `#[repr(C)]` conforme os cabeçalhos do kernel e do Windows, e os buffers
+  têm tamanho fixo (512 bytes) e vivem durante toda a chamada. A resposta só é aceita com
+  estado de sucesso e sem resíduo (SG_IO).
+- **Dados do disco são hostis:** a interpretação (`parse_ata`, `parse_nvme`) é código
+  seguro, com aritmética saturada e índices verificados, coberto por testes.
+- **Não verificado:** discos reais (exige root/admin), pontes USB-SATA e o leiaute da
+  consulta NVMe no Windows.

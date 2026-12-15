@@ -287,6 +287,7 @@ impl Engine {
         if self.owner.is_some() && info.kind != rk_block::SourceKind::BlockDevice {
             return err("no modo administrador só discos podem ser abertos; abra imagens sem elevação");
         }
+        let health = fsrc.health();
         let src: Arc<dyn BlockSource> = Arc::new(fsrc);
         let table = rk_part::read_table(src.as_ref());
         let mut volumes = Vec::new();
@@ -322,6 +323,12 @@ impl Engine {
                         "rotational": info.rotational, "model": info.model },
             "scheme": format!("{:?}", table.scheme),
             "warnings": table.warnings,
+            "health": health.map(|h| json!({
+                "protocol": h.protocol, "failing": h.failing, "power_on_hours": h.power_on_hours,
+                "temperature_c": h.temperature_c, "reallocated": h.reallocated, "pending": h.pending,
+                "uncorrectable": h.uncorrectable, "media_errors": h.media_errors, "percent_used": h.percent_used,
+                "warnings": h.warnings,
+            })),
             "volumes": session.volumes.iter().map(|v| json!({ "label": v.label, "size": v.len })).collect::<Vec<_>>(),
         });
         st.opened = Some(Opened { path: PathBuf::from(path), src, info });

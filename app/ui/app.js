@@ -185,6 +185,16 @@ function showScanScreen(r) {
       "Este é um SSD ou memória flash. Se o TRIM estiver ativo, o próprio disco pode ter apagado o conteúdo dos arquivos excluídos. Os nomes podem aparecer, mas o conteúdo pode vir zerado."));
   }
   for (const msg of r.warnings || []) w.append(el("div", "warn-box", msg));
+  const h = r.health;
+  if (h) {
+    for (const msg of h.warnings || []) w.append(el("div", "warn-box danger", msg));
+    const parts = [];
+    if (h.power_on_hours != null) parts.push(`${h.power_on_hours.toLocaleString("pt-BR")} h ligado`);
+    if (h.temperature_c != null) parts.push(`${h.temperature_c} °C`);
+    if (h.percent_used != null) parts.push(`${h.percent_used}% da vida útil usada`);
+    if (!(h.warnings || []).length) parts.unshift("Saúde do disco (SMART): sem problemas aparentes");
+    if (parts.length) w.append(el("p", "muted", parts.join(" · ")));
+  }
   $("bar").style.width = "0%";
   $("btn-results").disabled = true;
   $("btn-pause").disabled = false; $("btn-pause").textContent = "Pausar";

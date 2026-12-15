@@ -14,6 +14,7 @@ mod enumerate;
 mod error;
 mod file_source;
 mod owner;
+pub mod smart;
 mod source;
 pub mod util;
 #[cfg(windows)]
@@ -25,6 +26,7 @@ pub use enumerate::{list_disks, DiskEntry};
 pub use error::{OpenError, ReadError};
 pub use file_source::FileSource;
 pub use owner::Owner;
+pub use smart::Health;
 pub use source::{BlockSource, SourceInfo, SourceKind};
 #[cfg(windows)]
 pub use windisk::{disks_of_dir, disks_of_source, pipe_server_pid};

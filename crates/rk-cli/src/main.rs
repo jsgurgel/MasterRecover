@@ -176,6 +176,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(r) = i.rotational {
                 println!("Mídia:        {}", if r { "rotacional (HDD)" } else { "não rotacional (SSD/flash)" });
             }
+            if let Some(h) = src.health() {
+                let opt = |v: Option<u64>| v.map_or("—".to_string(), |x| x.to_string());
+                println!(
+                    "SMART ({}):   {}; ligado {} h; temperatura {}",
+                    h.protocol,
+                    match h.failing {
+                        Some(true) => "FALHANDO",
+                        Some(false) => "OK",
+                        None => "sem veredito",
+                    },
+                    opt(h.power_on_hours),
+                    h.temperature_c.map_or("—".to_string(), |t| format!("{t} °C"))
+                );
+                for w in &h.warnings {
+                    println!("  aviso: {w}");
+                }
+            } else if i.kind == SourceKind::BlockDevice {
+                println!("SMART:        indisponível (sem privilégio, ou o disco/adaptador não responde)");
+            }
             let mut s0 = vec![0u8; 512];
             if src.read_exact_at(0, &mut s0).is_ok() {
                 let sig = s0.get(510..512) == Some(&[0x55, 0xAA][..]);

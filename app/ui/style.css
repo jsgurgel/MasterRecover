@@ -99,3 +99,4 @@ select { padding: 6px; border-radius: 8px; border: 1px solid var(--line); backgr
 .about-credits { margin: 18px 0 10px; line-height: 1.6; }
 .about-name { font-weight: 700; font-size: 15px; }
 button.small { font-size: 12px; padding: 4px 10px; margin-top: 8px; }
+.warn-box.danger { border-left-color: #c0392b; background: color-mix(in srgb, #c0392b 12%, transparent); font-weight: 600; }

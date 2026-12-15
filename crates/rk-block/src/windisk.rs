@@ -160,6 +160,38 @@ pub fn pipe_server_pid(f: &File) -> io::Result<u32> {
     Ok(pid)
 }
 
+/// SMART do ATA pelo IOCTL_STORAGE_PREDICT_FAILURE (acesso qualquer): (o disco prevê
+/// falha, 512 bytes de dados do fabricante = estrutura SMART READ DATA nos discos ATA).
+pub(crate) fn predict_failure(dev: &File) -> Option<(bool, Vec<u8>)> {
+    const IOCTL_STORAGE_PREDICT_FAILURE: u32 = 0x002D_1100;
+    let out = ioctl(dev, IOCTL_STORAGE_PREDICT_FAILURE, &[], 4 + 512).ok()?;
+    let failing = le_u32(&out, 0)? != 0;
+    Some((failing, out.get(4..4 + 512)?.to_vec()))
+}
+
+/// Página de log 02h (SMART/Health) de um NVMe, por IOCTL_STORAGE_QUERY_PROPERTY com
+/// StorageDeviceProtocolSpecificProperty (só leitura).
+pub(crate) fn nvme_health_log(dev: &File) -> Option<Vec<u8>> {
+    const STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY: u32 = 50;
+    const PROTOCOL_TYPE_NVME: u32 = 3;
+    const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
+    const SPECIFIC_LEN: u32 = 40; // STORAGE_PROTOCOL_SPECIFIC_DATA
+    let mut q = Vec::with_capacity(8 + 40 + 512);
+    q.extend_from_slice(&STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY.to_le_bytes());
+    q.extend_from_slice(&0u32.to_le_bytes()); // PropertyStandardQuery
+    for v in [PROTOCOL_TYPE_NVME, NVME_DATA_TYPE_LOG_PAGE, 0x02, 0, SPECIFIC_LEN, 512, 0, 0, 0, 0] {
+        q.extend_from_slice(&v.to_le_bytes());
+    }
+    q.resize(8 + 40 + 512, 0);
+    let out = ioctl(dev, IOCTL_STORAGE_QUERY_PROPERTY, &q, q.len()).ok()?;
+    // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version, Size, depois a estrutura específica,
+    // cujo ProtocolDataOffset (relativo a ela) aponta os dados.
+    let off = usize::try_from(le_u32(&out, 8 + 16)?).ok()?;
+    let len = usize::try_from(le_u32(&out, 8 + 20)?).ok()?;
+    let start = off.checked_add(8)?;
+    (len >= 512).then(|| out.get(start..start.checked_add(512)?).map(<[u8]>::to_vec))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

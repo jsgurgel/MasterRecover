@@ -74,6 +74,13 @@ impl FileSource {
     }
 }
 
+impl FileSource {
+    /// Saúde do disco (SMART), se for um disco que responde. Só leitura.
+    pub fn health(&self) -> Option<crate::smart::Health> {
+        crate::smart::query(&self.file, &self.info)
+    }
+}
+
 impl BlockSource for FileSource {
     fn sector_size(&self) -> u32 {
         self.info.logical_sector_size
