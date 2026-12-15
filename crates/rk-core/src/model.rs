@@ -9,12 +9,31 @@ pub enum Run {
     Data { offset: u64, len: u64 },
     /// `len` bytes de zeros (arquivo esparso).
     Zero { len: u64 },
+    /// Bloco comprimido (Btrfs): `disk_len` bytes em `offset`, descomprimidos com `codec`;
+    /// o trecho são `len` bytes a partir de `skip` no resultado.
+    Compressed { offset: u64, disk_len: u64, codec: Codec, skip: u64, len: u64 },
+}
+
+/// Algoritmo de compressão de um trecho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Codec {
+    Zlib,
+    Lzo,
+    Zstd,
 }
 
 impl Run {
     pub fn len(&self) -> u64 {
         match self {
-            Run::Data { len, .. } | Run::Zero { len } => *len,
+            Run::Data { len, .. } | Run::Zero { len } | Run::Compressed { len, .. } => *len,
+        }
+    }
+    /// Faixa de bytes da fonte ocupada pelo trecho (início, fim), se houver.
+    pub fn disk_range(&self) -> Option<(u64, u64)> {
+        match self {
+            Run::Data { offset, len } => Some((*offset, offset.saturating_add(*len))),
+            Run::Compressed { offset, disk_len, .. } => Some((*offset, offset.saturating_add(*disk_len))),
+            Run::Zero { .. } => None,
         }
     }
     pub fn is_empty(&self) -> bool {

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod btrfs;
 pub mod ext;
 pub mod fat;
 pub mod ntfs;
@@ -24,6 +25,7 @@ pub enum FsKind {
     Ext3,
     Ext4,
     Xfs,
+    Btrfs,
     Unknown,
 }
 
@@ -39,6 +41,7 @@ impl FsKind {
             FsKind::Ext3 => "ext3",
             FsKind::Ext4 => "ext4",
             FsKind::Xfs => "XFS",
+            FsKind::Btrfs => "Btrfs",
             FsKind::Unknown => "desconhecido",
         }
     }
@@ -65,6 +68,9 @@ pub fn detect(src: &dyn BlockSource) -> FsKind {
     }
     if xfs::detect(src) {
         return FsKind::Xfs;
+    }
+    if btrfs::detect(src) {
+        return FsKind::Btrfs;
     }
     match ext::detect(src) {
         Some(ext::ExtVersion::Ext2) => FsKind::Ext2,
@@ -104,6 +110,9 @@ pub fn volume_at(b: &[u8]) -> Option<(FsKind, u64)> {
     if b.get(0..4) == Some(&b"XFSB"[..]) {
         return Some((FsKind::Xfs, xfs::volume_len(b)?));
     }
+    if b.get(0x10040..0x10048) == Some(&b"_BHRfS_M"[..]) {
+        return Some((FsKind::Btrfs, btrfs::volume_len(b)?));
+    }
     let sb = b.get(1024..2048)?;
     let len = ext::primary_super_len(sb)?;
     let compat = rk_core::bytes::u32_at(sb, 0x5C)?;
@@ -118,7 +127,7 @@ pub fn volume_at(b: &[u8]) -> Option<(FsKind, u64)> {
     Some((kind, len))
 }
 
-/// Procura inícios de volume (setores de boot e superblocos ext primários) em
+/// Procura inícios de volume (setores de boot, superblocos ext/XFS e Btrfs) em
 /// `buf`, que começa no offset absoluto `base`, nas posições alinhadas a 512 bytes.
 pub fn find_volumes(buf: &[u8], base: u64, out: &mut Vec<u64>) {
     const MAX: usize = 100_000;
@@ -131,6 +140,12 @@ pub fn find_volumes(buf: &[u8], base: u64, out: &mut Vec<u64>) {
         let ext = b.get(1080..1082) == Some(&[0x53, 0xEF][..]) || b.get(0..4) == Some(&b"XFSB"[..]);
         if (boot || ext) && volume_at(b).is_some() {
             out.push(base.saturating_add(i as u64));
+        }
+        // Btrfs: o superbloco fica 64 KiB depois do início do volume.
+        if b.get(0x40..0x48) == Some(&b"_BHRfS_M"[..]) && b.get(0x30..0x38) == Some(&0x10000u64.to_le_bytes()[..]) {
+            if let Some(start) = base.saturating_add(i as u64).checked_sub(0x10000) {
+                out.push(start);
+            }
         }
         i = i.saturating_add(512);
     }
@@ -153,7 +168,7 @@ pub fn lost_volumes(src: &dyn BlockSource, hits: &[u64], known: &[(u64, u64)]) -
     let mut hits = hits.to_vec();
     hits.sort_unstable();
     hits.dedup();
-    let mut b = vec![0u8; 2048];
+    let mut b = vec![0u8; 0x11000]; // o Btrfs precisa do superbloco em 64 KiB
     let mut found: Vec<(LostVolume, Vec<u8>)> = Vec::new();
     for &h in &hits {
         let Ok(n) = src.read_at(h, &mut b) else { continue };
@@ -209,6 +224,7 @@ pub fn scan(src: &dyn BlockSource) -> (FsKind, Option<ScanResult>) {
         FsKind::Fat16 | FsKind::Fat12 => fat::scan_fat1x(src),
         FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 => ext::scan(src),
         FsKind::Xfs => xfs::scan(src),
+        FsKind::Btrfs => btrfs::scan(src),
         _ => None,
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {

@@ -23,6 +23,7 @@ cargo test --workspace
 ./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash (formatados e partições perdidas)
 ./testdata/gen_fs3.sh              # XFS e Btrfs com exclusões feitas pelo kernel (udisks, sem root)
 ./testdata/measure_xfs_hard.sh     # XFS v5 e v4: pasta com 600 arquivos e arquivo com 300 extents
+./testdata/measure_btrfs_hard.sh   # Btrfs sem compressão e com zlib/lzo/zstd, subvolume e pasta grande
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -50,7 +51,7 @@ rk info <disco-ou-imagem>                     # tamanho, setor, modelo, tipo de 
 rk hexdump <fonte> -o 0x1BE -l 64             # bytes em hexadecimal (máx. 16 MiB)
 rk hash <fonte>                               # SHA-256 da fonte inteira
 rk partitions <fonte>                         # tabela MBR/GPT
-rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT, exFAT, ext, XFS)
+rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT, exFAT, ext, XFS, Btrfs)
 rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
 rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
@@ -179,10 +180,21 @@ extents e de blocos de pasta de antes da exclusão) e das **sobras nas pastas gr
 arquivo de 300 extents, todos com hash idêntico. Se o log já foi reaproveitado, o arquivo
 aparece só com o nome, e o conteúdo fica para a varredura por assinatura.
 
+## Btrfs
+
+Lê volumes Btrfs de um disco (perfis single, DUP e espelhados), com subvolumes e arquivos
+comprimidos em zlib, LZO ou zstd (descomprimidos só na leitura, bloco a bloco). Como o Btrfs
+nunca grava por cima de metadados em uso, a folha antiga da árvore com o arquivo excluído
+continua no disco até o espaço ser reaproveitado: a varredura procura essas folhas nos
+chunks de metadados e usa a versão mais nova de cada inode que saiu da árvore. Resultados
+com exclusões feitas pelo kernel: 11/11 no corpus padrão e, sem compressão e com zlib, LZO e
+zstd, 321/321 excluídos (pasta com 600 arquivos, subvolume e arquivo de 200 partes) e
+320/320 vivos, todos com hash idêntico. RAID0/10/5/6 com vários discos não é lido (aviso).
+
 ## Partições perdidas
 
 Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de
-volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, superbloco primário do ext2/3/4 e do XFS.
+volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, superbloco primário do ext2/3/4, do XFS e do Btrfs.
 Cada volume achado fora dos volumes já reconhecidos é analisado como uma partição comum e
 aparece como "Partição perdida (início em N MiB)". Ficam de fora as cópias de segurança do
 boot (no fim do NTFS e no setor 6 do FAT32) e volumes dentro de outros, como uma imagem de
@@ -194,7 +206,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-block`: `BlockSource` (trait sem escrita), `FileSource` (imagens e discos, Linux e Windows), `CachedSource` (LRU) e enumeração de discos.
 - `crates/rk-core`: modelo de resultados, janela de partição, leitura de conteúdo e exportação segura.
 - `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
-- `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4 e XFS.
+- `crates/rk-fs`: NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS e Btrfs.
 - `crates/rk-carve`: carving com validação estrutural.
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.

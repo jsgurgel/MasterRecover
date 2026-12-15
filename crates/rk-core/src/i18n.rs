@@ -273,6 +273,22 @@ const TABLE: &[(&str, &str, &str)] = &[
         "{0} deleted XFS file(s) without a copy in the log: shown by name only (use the deep scan)",
         "{0} archivo(s) eliminado(s) de XFS sin copia en el registro: aparecen solo con el nombre (use el análisis profundo)",
     ),
+    (
+        "Btrfs com vários discos (RAID0/10/5/6) ou outro dispositivo: parte dos dados está fora desta fonte",
+        "Btrfs with several disks (RAID0/10/5/6) or another device: part of the data is outside this source",
+        "Btrfs con varios discos (RAID0/10/5/6) u otro dispositivo: parte de los datos está fuera de este origen",
+    ),
+    ("árvore de arquivos do Btrfs não encontrada", "Btrfs file tree not found", "árbol de archivos de Btrfs no encontrado"),
+    (
+        "Btrfs: metadados grandes demais; a busca de excluídos parou em 2 GiB",
+        "Btrfs: metadata too large; the search for deleted files stopped at 2 GiB",
+        "Btrfs: metadatos demasiado grandes; la búsqueda de eliminados se detuvo en 2 GiB",
+    ),
+    (
+        "{} arquivo(s) do Btrfs com compressão desconhecida: sem conteúdo",
+        "{0} Btrfs file(s) with unknown compression: no content",
+        "{0} archivo(s) de Btrfs con compresión desconocida: sin contenido",
+    ),
     ("bitmap de alocação do exFAT ilegível", "unreadable exFAT allocation bitmap", "bitmap de asignación de exFAT ilegible"),
     (
         "diretório exFAT no cluster {} com cadeia inválida",
@@ -304,6 +320,7 @@ const TABLE: &[(&str, &str, &str)] = &[
         "torn $MFT record; falling back to $MFTMirr is not implemented in this version",
         "registro $MFT roto; usar $MFTMirr no está implementado en esta versión",
     ),
+    ("bloco comprimido danificado", "damaged compressed block", "bloque comprimido dañado"),
     ("leitura falhou em {}: {}; pulando 4 MiB", "read failed at {0}: {1}; skipping 4 MiB", "la lectura falló en {0}: {1}; saltando 4 MiB"),
     (
         "muitos candidatos fragmentados: parte não foi reconstruída",

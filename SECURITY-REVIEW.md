@@ -421,3 +421,25 @@ leitura SMART em disco real exige root/admin e não foi feita.
 - Fuzzing: 3 imagens XFS (v5, v4, pasta grande e árvore B+), com mutações no início, no
   volume todo e dentro do log: 6 000 execuções sem pânico, a mais lenta 37 ms.
 - Somente leitura: as imagens XFS entram no `check_readonly.sh` (SHA-256 igual antes e depois).
+
+## Btrfs e blocos comprimidos (2026-12-15)
+
+- Superbloco validado (posição gravada, tamanhos de setor e de nó potências de 2 em faixas
+  sãs). Cada nó lido precisa ter o fsid do volume e o próprio endereço lógico no cabeçalho;
+  o nível de cada filho é conferido. Teto de 4 milhões de nós lidos, profundidade 8.
+- Chunks: só perfis sem distribuição são mapeados (single, DUP, RAID1/1C3/1C4) e só para o
+  dispositivo desta fonte; uma faixa de dados precisa caber num único chunk.
+- Itens: tamanho e offset de cada item conferidos contra o nó; nomes vazios, com `/`, NUL ou
+  acima de 255 bytes descartados; até 20 milhões de itens e 256 MiB de dados embutidos.
+- Folhas antigas: varredura de no máximo 2 GiB de metadados (com aviso), só folhas das
+  árvores vivas. Pastas excluídas em ciclo vão para "[Órfãos]".
+- Descompressão (`rk-core/src/decompress.rs`): saída sempre limitada ao trecho pedido; bloco
+  comprimido de até 1 MiB no disco. LZO com decodificador próprio, todas as posições
+  conferidas (teste com 20 000 entradas aleatórias em zlib, LZO e zstd).
+- **Dependência nova:** `ruzstd` (MIT, sem dependências obrigatórias). O cargo-deny apontou
+  o RUSTSEC-2026-0344 (bomba de descompressão) na 0.8; usamos a **0.9.1**, que corrige.
+  Mesmo assim a saída é cortada pelo `take`, então um bloco hostil não passa do pedido.
+- Fuzzing: 3 imagens Btrfs (sem compressão, zstd e lzo) com mutações dentro dos nós de
+  metadados e leitura do conteúdo (inclusive comprimido) de cada entrada: 6 900 execuções
+  no total da campanha, sem pânico; a mais lenta, 66 ms.
+- Somente leitura: 37/37 imagens com SHA-256 igual antes e depois.

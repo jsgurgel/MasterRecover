@@ -5,6 +5,7 @@
 
 pub mod bytes;
 pub mod content;
+pub mod decompress;
 pub mod export;
 pub mod i18n;
 pub mod imaging;
@@ -15,5 +16,5 @@ pub mod search;
 pub mod subsource;
 
 pub use content::{copy_content, read_to_vec, ContentError};
-pub use model::{Confidence, Content, Entry, Origin, Run, ScanResult};
+pub use model::{Codec, Confidence, Content, Entry, Origin, Run, ScanResult};
 pub use subsource::SubSource;

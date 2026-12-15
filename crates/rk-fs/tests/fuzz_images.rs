@@ -96,6 +96,9 @@ fn mutated_images_never_panic_or_hang() {
         "xfs_delete.img",
         "xfshard_v5.img",
         "xfshard_v4.img",
+        "btrfs_delete.img",
+        "btrfshard_zstd.img",
+        "btrfshard_lzo.img",
     ] {
         let p = dir.join(name);
         let Ok(data) = std::fs::read(&p) else {
@@ -107,6 +110,15 @@ fn mutated_images_never_panic_or_hang() {
         if name.starts_with("fmt_") {
             rk_fs::ntfs::find_records(&data, 0, &mut mft_hits);
             rk_fs::fat::find_dirs(&data, 0, &mut dir_hits);
+        }
+        // Btrfs: posições dos nós de metadados (fsid do superbloco no cabeçalho).
+        let mut btrfs_nodes: Vec<u64> = Vec::new();
+        if name.starts_with("btrfs") && data.len() > 0x11000 {
+            let fsid = data[0x10020..0x10030].to_vec();
+            btrfs_nodes = (0..data.len() / 16384)
+                .map(|i| (i * 16384) as u64)
+                .filter(|&o| data.get(o as usize + 32..o as usize + 48) == Some(&fsid[..]))
+                .collect();
         }
         let base = Arc::new(data);
         let len = base.len() as u64;
@@ -131,7 +143,9 @@ fn mutated_images_never_panic_or_hang() {
                     rng.next() % 4096
                 } else if let (Some((at, n)), 1) = (xfs_log, it % 4) {
                     at + rng.next() % n
-                } else if (name.starts_with("ext") || name.starts_with("xfs")) && it % 2 == 1 {
+                } else if !btrfs_nodes.is_empty() && it % 4 != 3 {
+                    btrfs_nodes[(rng.next() % btrfs_nodes.len() as u64) as usize] + rng.next() % 16384
+                } else if (name.starts_with("ext") || name.starts_with("xfs") || name.starts_with("btrfs")) && it % 2 == 1 {
                     rng.next() % len
                 } else {
                     rng.next() % hot

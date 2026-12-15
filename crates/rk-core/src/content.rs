@@ -18,6 +18,8 @@ pub enum ContentError {
     /// Não se sabe onde está o conteúdo (ex.: NTFS comprimido/criptografado, ou
     /// arquivo que só aparece no histórico $UsnJrnl). Exportar daria um arquivo falso.
     Missing,
+    /// Bloco comprimido que não descomprime (sobrescrito ou danificado).
+    Corrupt,
 }
 
 impl std::fmt::Display for ContentError {
@@ -25,6 +27,7 @@ impl std::fmt::Display for ContentError {
         match self {
             ContentError::Read(e) => write!(f, "leitura: {e}"),
             ContentError::Missing => write!(f, "conteúdo não localizado no disco"),
+            ContentError::Corrupt => write!(f, "bloco comprimido danificado"),
             ContentError::Write(e) => write!(f, "gravação: {e}"),
             ContentError::Incomplete { expected, got } => {
                 write!(f, "conteúdo incompleto: esperado {expected} bytes, obtido {got}")
@@ -35,6 +38,7 @@ impl std::fmt::Display for ContentError {
 impl std::error::Error for ContentError {}
 
 const BUF: usize = 1 << 20;
+const MAX_COMPRESSED: u64 = 1 << 20;
 
 /// Copia até `entry.size` bytes do conteúdo para `out`, limitado a `max` bytes.
 /// Retorna quantos bytes foram escritos.
@@ -64,6 +68,23 @@ pub fn copy_content(src: &dyn BlockSource, entry: &Entry, out: &mut dyn Write, m
                             let n = usize::try_from(left.min(4096)).unwrap_or(4096);
                             out.write_all(zeros.get(..n).unwrap_or_default()).map_err(ContentError::Write)?;
                             left = left.saturating_sub(u64::try_from(n).unwrap_or(4096));
+                        }
+                    }
+                    Run::Compressed { offset, disk_len, codec, skip, .. } => {
+                        // Btrfs: no máximo 128 KiB por bloco; tetos folgados contra lixo.
+                        if *disk_len > MAX_COMPRESSED {
+                            return Err(ContentError::Incomplete { expected: want, got: written });
+                        }
+                        let mut raw = vec![0u8; usize::try_from(*disk_len).unwrap_or(0)];
+                        src.read_exact_at(*offset, &mut raw).map_err(ContentError::Read)?;
+                        let end = skip.saturating_add(take);
+                        let plain = crate::decompress::decompress(*codec, &raw, usize::try_from(end).unwrap_or(usize::MAX))
+                            .ok_or(ContentError::Corrupt)?;
+                        let from = usize::try_from(*skip).unwrap_or(usize::MAX);
+                        let to = usize::try_from(end).unwrap_or(usize::MAX);
+                        match plain.get(from..to) {
+                            Some(p) => out.write_all(p).map_err(ContentError::Write)?,
+                            None => return Err(ContentError::Corrupt),
                         }
                     }
                     Run::Data { offset, .. } => {

@@ -812,9 +812,9 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
                         for e in r.entries.iter().filter(|e| e.origin == rk_core::Origin::Live) {
                             if let rk_core::Content::Runs(runs) = &e.content {
                                 for run in runs {
-                                    if let rk_core::Run::Data { offset, len } = run {
-                                        if let Some(a) = v.start.checked_add(*offset) {
-                                            ranges.push((a, a.saturating_add(*len)));
+                                    if let Some((s, e)) = run.disk_range() {
+                                        if let Some(a) = v.start.checked_add(s) {
+                                            ranges.push((a, a.saturating_add(e - s)));
                                         }
                                     }
                                 }
@@ -1060,11 +1060,7 @@ fn live_ranges(v: &VolumeScan) -> Vec<(u64, u64)> {
     let Some(r) = &v.result else { return out };
     for e in r.entries.iter().filter(|e| e.origin == Origin::Live) {
         if let rk_core::Content::Runs(runs) = &e.content {
-            for run in runs {
-                if let rk_core::Run::Data { offset, len } = run {
-                    out.push((*offset, offset.saturating_add(*len)));
-                }
-            }
+            out.extend(runs.iter().filter_map(rk_core::Run::disk_range));
         }
     }
     out
