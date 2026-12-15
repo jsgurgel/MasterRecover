@@ -536,3 +536,16 @@ leitura SMART em disco real exige root/admin e não foi feita.
   funcionam igual (a fila só avança quando o chamador pede).
 - Regressão: carving 12/12, 9/9 e 42/42, excluídos iguais por sistema de arquivos,
   imagens intactas.
+
+## Modo avançado (2026-12-15)
+
+- Comandos novos do helper (`hex`, `sector_map`, `scan_at`) entram na lista fechada do
+  Tauri e no fuzzing de IPC (com os campos `length`, `cells`, `sample`, `key`,
+  `unlock_at`). Todos só leem.
+- Limites: hexadecimal até 64 KiB por pedido; mapa até 4 096 células (contagem por vetor
+  de diferenças, custo proporcional aos trechos + células); até 4 000 marcações, 256
+  entradas GPT, 200 arquivos e 64 atributos por registro MFT; amostragem do conteúdo só a
+  pedido (num HDD são milhares de saltos). Offsets fora da fonte são recusados.
+- Texto vindo do disco (nomes GPT, caminhos de arquivos) vai para a tela só como texto
+  (`textContent`/`title`), nunca como HTML; caracteres de controle dos nomes GPT são
+  descartados.

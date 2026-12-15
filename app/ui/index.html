@@ -96,9 +96,41 @@
     </aside>
     <footer class="bottombar">
       <span id="sel-summary">Nenhum arquivo selecionado</span>
+      <button id="btn-advanced" class="ghost" data-i18n data-i18n-attr="title" title="Mapa do disco, bytes em hexadecimal com as estruturas marcadas e análise de volume num offset escolhido">Modo avançado</button>
       <button id="btn-report" class="ghost" data-i18n data-i18n-attr="title" title="Lista dos arquivos encontrados (com os filtros atuais) em HTML ou CSV">Relatório…</button>
       <button id="btn-recover" class="primary" disabled data-i18n>Recuperar…</button>
     </footer>
+  </main>
+
+  <!-- Modo avançado -->
+  <main id="adv" class="page adv" hidden>
+    <div class="row gap">
+      <h1 data-i18n>Modo avançado</h1>
+      <button id="adv-back" class="ghost" data-i18n>Voltar aos arquivos</button>
+    </div>
+    <section>
+      <div class="row gap">
+        <h2 data-i18n>Mapa do disco</h2>
+        <button id="adv-sample" class="ghost small" data-i18n data-i18n-attr="title" title="Lê uma amostra de cada trecho para mostrar se é zeros, texto ou dados. Em HDD pode demorar.">Amostrar conteúdo</button>
+      </div>
+      <canvas id="adv-map" height="96" aria-label="Mapa do disco: clique para ver os bytes daquele ponto" data-i18n-attr="aria-label" tabindex="0"></canvas>
+      <div id="adv-legend" class="legend"></div>
+    </section>
+    <section>
+      <div class="row gap wrap">
+        <label for="adv-off" data-i18n>Offset</label>
+        <input id="adv-off" class="mono" value="0" spellcheck="false" data-i18n-attr="title" title="Em bytes (decimal ou 0x…) ou em setores com s no fim (ex.: 2048s)">
+        <button id="adv-go" data-i18n>Ir</button>
+        <button id="adv-prev" class="ghost" aria-label="Trecho anterior" data-i18n-attr="aria-label">◀</button>
+        <button id="adv-next" class="ghost" aria-label="Próximo trecho" data-i18n-attr="aria-label">▶</button>
+        <button id="adv-scan" data-i18n data-i18n-attr="title" title="Procura um sistema de arquivos começando neste offset e acrescenta o que achar aos resultados">Analisar volume aqui</button>
+        <span id="adv-info" class="muted"></span>
+      </div>
+      <div class="adv-body">
+        <pre id="adv-hex" class="hex" tabindex="0" aria-label="Bytes em hexadecimal" data-i18n-attr="aria-label"></pre>
+        <div id="adv-marks" class="marks"></div>
+      </div>
+    </section>
   </main>
 
   <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">

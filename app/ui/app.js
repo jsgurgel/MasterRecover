@@ -76,6 +76,7 @@ async function ensureHelper(elevated) {
 }
 
 function goStep(n) {
+  $("adv").hidden = true;
   for (const i of [1, 2, 3]) {
     $("step" + i).hidden = i !== n;
     const li = document.querySelector(`.steps li[data-step="${i}"]`);
@@ -712,6 +713,138 @@ function confirmBox(text) {
   }).finally(() => { $("modal-ok").textContent = t("OK"); });
 }
 
+// ------------------------------------------------------------------ modo avançado
+
+const ADV = { off: 0, size: 0, page: 4096, map: null, sector: 512 };
+const OWNER_COLORS = ["#c9c4b8", "#8a63c9", "#3a86c8", "#d0452f", "#e0a020"];
+const OWNER_NAMES = ["Sem arquivo conhecido", "Estruturas (partição, boot)", "Arquivos existentes", "Arquivos excluídos", "Achados por assinatura"];
+const CONTENT_COLORS = ["#f2f2f2", "#7fb77e", "#f08c3a", "#555555", "#9bb0c4", "#ff00ff"];
+const CONTENT_NAMES = ["zeros", "texto", "dados de JPEG", "alta entropia", "outro", "ilegível"];
+
+function openAdvanced() {
+  for (const i of [1, 2, 3]) $("step" + i).hidden = true;
+  $("adv").hidden = false;
+  loadMap(false);
+  showHex(ADV.off);
+}
+
+/** "4096", "0x1000" ou "8s" (setores). */
+function parseOffset(text) {
+  const s = text.trim().toLowerCase().replace(/[\s_.]/g, "");
+  let v = null;
+  if (/^0x[0-9a-f]+$/.test(s)) v = parseInt(s.slice(2), 16);
+  else if (/^[0-9]+s$/.test(s)) v = parseInt(s, 10) * ADV.sector;
+  else if (/^[0-9]+$/.test(s)) v = parseInt(s, 10);
+  return v !== null && Number.isSafeInteger(v) ? v : null;
+}
+
+async function loadMap(sample) {
+  const c = $("adv-map");
+  c.width = Math.max(200, Math.floor(c.clientWidth || 800));
+  try {
+    ADV.map = await call({ cmd: "sector_map", cells: Math.min(4096, c.width * 4), sample });
+    ADV.size = ADV.map.size;
+    drawMap();
+  } catch (e) {
+    $("adv-info").textContent = e.message;
+  }
+}
+
+function drawMap() {
+  const m = ADV.map; if (!m) return;
+  const c = $("adv-map"); const g = c.getContext("2d");
+  const n = m.owner.length; const rows = 4; const perRow = Math.ceil(n / rows);
+  const w = c.width / perRow; const h = c.height / rows;
+  const sampled = m.content && m.content.length === n;
+  for (let i = 0; i < n; i++) {
+    const x = (i % perRow) * w, y = Math.floor(i / perRow) * h;
+    g.fillStyle = OWNER_COLORS[m.owner[i]] || "#999";
+    g.fillRect(x, y, Math.ceil(w), sampled ? h * 0.6 : h);
+    if (sampled) { g.fillStyle = CONTENT_COLORS[m.content[i]] || "#999"; g.fillRect(x, y + h * 0.6, Math.ceil(w), h * 0.4); }
+  }
+  // Posição atual.
+  const cur = Math.floor(ADV.off / m.cell_bytes);
+  g.strokeStyle = "#000"; g.lineWidth = 2;
+  g.strokeRect((cur % perRow) * w, Math.floor(cur / perRow) * h, Math.max(3, w), h);
+  const lg = $("adv-legend"); lg.replaceChildren();
+  const add = (color, name) => { const s = el("span"); const i = el("i"); i.style.background = color; s.append(i, t(name)); lg.append(s); };
+  OWNER_NAMES.forEach((nm, i) => add(OWNER_COLORS[i], nm));
+  if (sampled) CONTENT_NAMES.forEach((nm, i) => add(CONTENT_COLORS[i], nm));
+  lg.append(el("span", null, t("cada célula: {size}", { size: human(m.cell_bytes) })));
+}
+
+function mapClick(ev) {
+  const m = ADV.map; if (!m) return;
+  const c = $("adv-map"); const r = c.getBoundingClientRect();
+  const n = m.owner.length; const rows = 4; const perRow = Math.ceil(n / rows);
+  const col = Math.floor(((ev.clientX - r.left) / r.width) * perRow);
+  const row = Math.floor(((ev.clientY - r.top) / r.height) * rows);
+  const i = Math.min(n - 1, row * perRow + col);
+  showHex(Math.floor((i * m.cell_bytes) / ADV.sector) * ADV.sector);
+}
+
+async function showHex(off) {
+  off = Math.max(0, off);
+  if (ADV.size && off >= ADV.size) off = Math.max(0, ADV.size - ADV.page);
+  let r;
+  try {
+    r = await call({ cmd: "hex", offset: off, length: ADV.page });
+  } catch (e) { $("adv-info").textContent = e.message; return; }
+  ADV.off = r.offset; ADV.size = r.size; ADV.sector = r.sector || 512;
+  $("adv-off").value = "0x" + ADV.off.toString(16);
+  const bytes = Uint8Array.from(atob(r.data), (ch) => ch.charCodeAt(0));
+  $("adv-info").textContent = t("setor {s} · {pct}% do disco · conteúdo: {c}",
+    { s: num(Math.floor(ADV.off / ADV.sector)), pct: ((ADV.off / Math.max(1, ADV.size)) * 100).toFixed(2), c: r.class });
+  // Marca de cada byte: a menor estrutura que o contém.
+  const kind = new Array(bytes.length).fill(null);
+  const label = new Array(bytes.length).fill(null);
+  const marks = (r.marks || []).slice().sort((a, b) => b.len - a.len);
+  for (const mk of marks) {
+    const a = Math.max(0, mk.start - ADV.off), b = Math.min(bytes.length, mk.start + mk.len - ADV.off);
+    for (let i = a; i < b; i++) { kind[i] = mk.kind; label[i] = mk.label; }
+  }
+  const pre = $("adv-hex"); pre.replaceChildren();
+  const frag = document.createDocumentFragment();
+  for (let row = 0; row < bytes.length; row += 16) {
+    frag.append(el("span", "o", (ADV.off + row).toString(16).padStart(12, "0") + "  "));
+    let ascii = "";
+    for (let j = 0; j < 16; j++) {
+      const i = row + j;
+      if (i >= bytes.length) { frag.append("   "); continue; }
+      const b = bytes[i];
+      const txt = b.toString(16).padStart(2, "0");
+      if (kind[i]) {
+        const sp = el("span", "k-" + kind[i], txt); sp.title = label[i]; frag.append(sp, " ");
+      } else frag.append(txt + " ");
+      if (j === 7) frag.append(" ");
+      ascii += b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : ".";
+    }
+    frag.append(" " + ascii + "\n");
+  }
+  pre.append(frag);
+  const list = $("adv-marks"); list.replaceChildren();
+  if (!marks.length) list.append(el("p", "muted", t("Nenhuma estrutura conhecida neste trecho.")));
+  for (const mk of (r.marks || []).slice().sort((a, b) => a.start - b.start)) {
+    const b = el("button");
+    b.append(el("div", null, mk.label), el("div", "mono", "0x" + mk.start.toString(16) + " · " + num(mk.len) + " B"));
+    b.onclick = () => showHex(Math.floor(mk.start / ADV.sector) * ADV.sector);
+    list.append(b);
+  }
+  drawMap();
+}
+
+async function scanHere() {
+  const off = parseOffset($("adv-off").value);
+  if (off === null) { $("adv-info").textContent = t("Offset inválido"); return; }
+  try {
+    const r = await call({ cmd: "scan_at", offset: off });
+    await modal(t("Volume analisado"), t("{fs} no offset {off}: {n} arquivo(s). Eles aparecem na lista de arquivos.", { fs: r.fs, off: "0x" + off.toString(16), n: num(r.files) }));
+    await loadMap(false);
+  } catch (e) {
+    await modal(t("Nada encontrado"), e.message);
+  }
+}
+
 // ------------------------------------------------------------------ sobre
 
 async function showAbout() {
@@ -749,6 +882,15 @@ function bind() {
   $("btn-save-session").onclick = saveSession;
   $("btn-recover").onclick = recover;
   $("btn-report").onclick = report;
+  $("btn-advanced").onclick = openAdvanced;
+  $("adv-back").onclick = showResults;
+  $("adv-map").onclick = mapClick;
+  $("adv-sample").onclick = () => loadMap(true);
+  $("adv-go").onclick = () => { const v = parseOffset($("adv-off").value); if (v === null) $("adv-info").textContent = t("Offset inválido"); else showHex(v); };
+  $("adv-off").onkeydown = (e) => { if (e.key === "Enter") $("adv-go").click(); };
+  $("adv-prev").onclick = () => showHex(ADV.off - ADV.page);
+  $("adv-next").onclick = () => showHex(ADV.off + ADV.page);
+  $("adv-scan").onclick = scanHere;
   $("tab-type").onclick = () => { S.view = "type"; $("tab-type").classList.add("active"); $("tab-tree").classList.remove("active"); $("type-list").hidden = false; $("tree").hidden = true; reloadList(); };
   $("tab-tree").onclick = async () => { S.view = "tree"; $("tab-tree").classList.add("active"); $("tab-type").classList.remove("active"); $("type-list").hidden = true; $("tree").hidden = false; S.treeNode = null; await renderTreeRoots(); reloadList(); };
   let t;

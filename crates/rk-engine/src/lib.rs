@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub mod advanced;
+
 use base64::Engine as _;
 use rk_block::{AnySource, BlockSource, Owner, SourceInfo};
 use rk_core::export::{export_with, ExportOptions};
@@ -349,6 +351,9 @@ impl Engine {
             "preview" => self.preview(req),
             "export" => self.export(req),
             "report" => self.report(req),
+            "hex" => self.hex(req),
+            "sector_map" => self.sector_map(req),
+            "scan_at" => self.scan_at(req),
             "save_session" => self.save_session(req),
             "load_session" => self.load_session(req),
             "pause" => {
@@ -466,6 +471,85 @@ impl Engine {
         st.opened = Some(Opened { path: PathBuf::from(path), src, info });
         st.session = Some(session);
         resp
+    }
+
+    /// Modo avançado: bytes de um trecho, com as estruturas e arquivos marcados.
+    fn hex(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let (Some(o), Some(s)) = (&st.opened, &st.session) else { return err("nenhuma fonte aberta") };
+        let total = o.src.len_bytes();
+        let off = req.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let len = req.get("length").and_then(Value::as_u64).unwrap_or(4096).clamp(1, advanced::HEX_MAX);
+        if off >= total {
+            return err(format!("offset além do fim da fonte ({total} bytes)"));
+        }
+        let mut buf = vec![0u8; usize::try_from(len.min(total - off)).unwrap_or(4096)];
+        let n = match o.src.read_at(off, &mut buf) {
+            Ok(n) => n,
+            Err(e) => return err(format!("não foi possível ler: {e}")),
+        };
+        buf.truncate(n);
+        let marks = advanced::annotate(o.src.as_ref(), s, off, &buf);
+        let class = |b: &[u8]| match rk_carve::classify(b) {
+            rk_carve::BlockClass::Zeros => "zeros",
+            rk_carve::BlockClass::Text => "texto",
+            rk_carve::BlockClass::JpegData => "dados de JPEG",
+            rk_carve::BlockClass::HighEntropy => "alta entropia (comprimido ou cifrado)",
+            rk_carve::BlockClass::Other => "outro",
+        };
+        json!({
+            "ok": true, "offset": off, "size": total, "sector": o.src.sector_size(),
+            "data": base64::engine::general_purpose::STANDARD.encode(&buf),
+            "class": class(&buf),
+            "marks": marks,
+        })
+    }
+
+    /// Modo avançado: mapa do disco (quem ocupa cada trecho e, a pedido, uma amostra).
+    fn sector_map(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let (Some(o), Some(s)) = (&st.opened, &st.session) else { return err("nenhuma fonte aberta") };
+        let cells = usize::try_from(req.get("cells").and_then(Value::as_u64).unwrap_or(1024)).unwrap_or(1024);
+        let sample = req.get("sample").and_then(Value::as_bool).unwrap_or(false);
+        let (per, owner, content) = advanced::sector_map(o.src.as_ref(), s, cells, sample);
+        json!({ "ok": true, "cell_bytes": per, "size": o.src.len_bytes(), "owner": owner, "content": content })
+    }
+
+    /// Modo avançado: analisa um volume que começa num offset escolhido pelo usuário
+    /// (tabela de partições errada, volume dentro de outro…). Vira um volume a mais.
+    fn scan_at(&self, req: &Value) -> Value {
+        let (src, start, len) = {
+            let st = self.lock();
+            if st.scanning {
+                return err("há uma varredura em andamento");
+            }
+            let Some(o) = &st.opened else { return err("nenhuma fonte aberta") };
+            let total = o.src.len_bytes();
+            let start = req.get("offset").and_then(Value::as_u64).unwrap_or(0);
+            if start >= total {
+                return err(format!("offset além do fim da fonte ({total} bytes)"));
+            }
+            let len = req.get("length").and_then(Value::as_u64).filter(|&l| l > 0).unwrap_or(total - start).min(total - start);
+            (Arc::clone(&o.src), start, len)
+        };
+        let Some(sub) = SubSource::new(src, start, len) else { return err("volume vazio") };
+        let (kind, res) = rk_fs::scan(&sub);
+        let Some(res) = res else {
+            return err(format!("nenhum sistema de arquivos reconhecido no offset {start}"));
+        };
+        let files = res.entries.iter().filter(|e| !e.is_dir).count();
+        let mut st = self.lock();
+        let Some(s) = st.session.as_mut() else { return err("nenhuma fonte aberta") };
+        s.volumes.push(VolumeScan {
+            label: format!("Volume manual (início em {})", human_offset(start)),
+            start,
+            len,
+            fs: kind.label().into(),
+            result: Some(res),
+            rebuilt: false,
+            lost: false,
+        });
+        json!({ "ok": true, "fs": kind.label(), "files": files, "volume": s.volumes.len() - 1 })
     }
 
     fn status(&self) -> Value {

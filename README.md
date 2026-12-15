@@ -253,6 +253,23 @@ longa), todas abrem com a senha e decifram em FAT32/NTFS válidos; a chave de re
 publicada abre a do Windows 10. Ficam de fora: BitLocker do Vista, TPM e chave de
 inicialização (.BEK). As **Volume Shadow Copies** ainda não são lidas.
 
+## Modo avançado
+
+Na tela de resultados, **Modo avançado** mostra:
+
+- **Mapa do disco**: o disco inteiro em células coloridas por quem ocupa cada trecho
+  (estruturas de partição e boot, arquivos existentes, excluídos, achados por assinatura)
+  e, a pedido, uma amostra do conteúdo de cada célula (zeros, texto, dados de JPEG, alta
+  entropia). Clicar numa célula abre os bytes daquele ponto.
+- **Hexadecimal com estruturas marcadas**: MBR (entradas e assinatura), cabeçalho e
+  entradas da GPT, setor de boot do NTFS, FAT e exFAT, superblocos do ext, XFS, Btrfs e
+  HFS+, cabeçalhos LUKS e BitLocker, registros da MFT com cada atributo e blocos INDX, e de
+  qual arquivo (existente, excluído ou por assinatura) são os dados daquele trecho. Passar o
+  mouse mostra o campo; a lista ao lado leva a cada estrutura.
+- **Offsets manuais**: ir para um offset em bytes (decimal ou `0x…`) ou em setores
+  (`2048s`) e **analisar um volume a partir dali**, para tabela de partições errada ou
+  volume guardado dentro de outro; o que for achado entra na lista de arquivos.
+
 ## Leitura por tipo de disco
 
 A varredura profunda lê adiante enquanto analisa o trecho atual, com um perfil escolhido

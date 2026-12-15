@@ -88,6 +88,9 @@ fn hostile_requests_never_panic() {
         "preview",
         "export",
         "report",
+        "hex",
+        "sector_map",
+        "scan_at",
         "save_session",
         "load_session",
         "pause",
@@ -113,6 +116,11 @@ fn hostile_requests_never_panic() {
         "lang",
         "all",
         "name",
+        "length",
+        "cells",
+        "sample",
+        "key",
+        "unlock_at",
     ];
     let mut rng = Rng(0xC0FFEE);
     let engine = Engine::new(None);

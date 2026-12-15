@@ -101,3 +101,25 @@ select { padding: 6px; border-radius: 8px; border: 1px solid var(--line); backgr
 .about-name { font-weight: 700; font-size: 15px; }
 button.small { font-size: 12px; padding: 4px 10px; margin-top: 8px; }
 .warn-box.danger { border-left-color: #c0392b; background: color-mix(in srgb, #c0392b 12%, transparent); font-weight: 600; }
+/* modo avançado */
+.adv { overflow: auto; }
+.adv h1 { margin: 0; }
+.row.wrap { flex-wrap: wrap; align-items: center; }
+#adv-map { width: 100%; height: 96px; border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; background: var(--panel); }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin: 6px 0 12px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; }
+input.mono, .hex { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Consolas, monospace; }
+#adv-off { width: 16em; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.adv-body { display: grid; grid-template-columns: minmax(0, auto) minmax(220px, 1fr); gap: 16px; margin-top: 10px; }
+.hex { margin: 0; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; max-height: 60vh; overflow: auto; font-size: 12.5px; line-height: 1.5; }
+.hex .o { color: var(--muted); }
+.hex span.k-part { background: #d9c8f0; } .hex span.k-boot { background: #d4d9de; } .hex span.k-meta { background: #c8e6e9; }
+.hex span.k-sig { background: #f4d58d; } .hex span.k-file { background: #cfe8c9; }
+@media (prefers-color-scheme: dark) {
+  .hex span.k-part { background: #4a3b63; } .hex span.k-boot { background: #3b4248; } .hex span.k-meta { background: #24474b; }
+  .hex span.k-sig { background: #5e4a17; } .hex span.k-file { background: #2d4a2a; }
+}
+.marks { max-height: 60vh; overflow: auto; font-size: 13px; }
+.marks button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.marks button:hover, .marks button:focus-visible { background: var(--accent); }
+.marks .mono { color: var(--muted); font-size: 12px; }
