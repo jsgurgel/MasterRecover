@@ -36,7 +36,7 @@ gzip -9 -c "$C/pacote.tar" > "$C/pacote.tar.gz"
 rm -f "$C/texto.txt"
 
 # Documento RTF (texto puro).
-printf '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\f0\\fs24 Relat\\'"'"'f3rio de teste do RecuperaKit. Chaves escapadas: \\{ e \\}.\\par}' > "$C/carta.rtf"
+printf '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\f0\\fs24 Relat\\'"'"'f3rio de teste do MasterRecover. Chaves escapadas: \\{ e \\}.\\par}' > "$C/carta.rtf"
 
 python3 make_synthetic.py "$C"
 

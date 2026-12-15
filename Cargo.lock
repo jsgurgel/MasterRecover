@@ -2841,8 +2841,10 @@ dependencies = [
  "rk-block",
  "rk-carve",
  "rk-core",
+ "rk-engine",
  "rk-fs",
  "rk-part",
+ "serde_json",
  "sha2 0.10.9",
 ]
 

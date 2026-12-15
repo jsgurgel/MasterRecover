@@ -90,7 +90,7 @@ def sqlite_db(seed):
 def main():
     out = sys.argv[1]
     files = {
-        "docs/leia-me.txt": ("Arquivo de teste do RecuperaKit.\n" * 50).encode(),
+        "docs/leia-me.txt": ("Arquivo de teste do MasterRecover.\n" * 50).encode(),
         "docs/relatorio.pdf": pdf(1),
         "docs/antigo/contrato.pdf": pdf(2),
         "fotos/praia.png": png(64, 48, 1),

@@ -722,7 +722,19 @@ fn looks_indirect(src: &dyn BlockSource, file_start: u64, bs: u64) -> bool {
 /// `progress(feito, total)` devolve `false` para interromper (pausar/cancelar); a
 /// varredura então para no início do bloco atual e `ScanResult` traz o que achou até ali.
 /// Use [`CarveOptions::start`] para retomar a partir de um checkpoint.
-pub fn carve(src: &dyn BlockSource, opts: &CarveOptions, mut progress: impl FnMut(u64, u64) -> bool) -> ScanResult {
+pub fn carve(src: &dyn BlockSource, opts: &CarveOptions, progress: impl FnMut(u64, u64) -> bool) -> ScanResult {
+    carve_visit(src, opts, progress, &mut |_, _| {})
+}
+
+/// Como [`carve`], mas entrega cada trecho lido a `visit(offset, bytes)` (uma vez
+/// por trecho, sem sobreposição), para outras buscas aproveitarem a mesma leitura
+/// do disco (ex.: registros de uma MFT anterior a uma formatação).
+pub fn carve_visit(
+    src: &dyn BlockSource,
+    opts: &CarveOptions,
+    mut progress: impl FnMut(u64, u64) -> bool,
+    visit: &mut dyn FnMut(u64, &[u8]),
+) -> ScanResult {
     let total = src.len_bytes();
     let align = opts.align.max(1);
     let cached = CachedSourceRef::new(src);
@@ -753,6 +765,9 @@ pub fn carve(src: &dyn BlockSource, opts: &CarveOptions, mut progress: impl FnMu
             }
         };
         let scan_len = (n as u64).min(block);
+        if let Some(chunk) = buf.get(..usize::try_from(scan_len).unwrap_or(0)) {
+            visit(pos, chunk);
+        }
         // Indexa blocos de ponteiros (1 KiB e 4 KiB) deste trecho.
         for bs in [4096u64, 1024] {
             let mut k = (bs - pos % bs) % bs;

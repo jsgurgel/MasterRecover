@@ -178,6 +178,9 @@ function onEvent(ev) {
       if (p.phase === "quick") {
         $("scan-phase").textContent = `Varredura rápida: volume ${p.volume + 1} de ${p.of}`;
         $("bar").style.width = Math.round(((p.volume + 1) / p.of) * (S.deep ? 15 : 100)) + "%";
+      } else if (p.phase === "rebuild") {
+        $("bar").style.width = "100%";
+        $("scan-phase").textContent = "Remontando pastas de volumes formatados…";
       } else {
         const pct = p.total ? (p.done / p.total) * 100 : 0;
         $("bar").style.width = (15 + pct * 0.85).toFixed(1) + "%";

@@ -87,12 +87,22 @@ fn mutated_images_never_panic_or_hang() {
         "disk_gpt.img",
         "carve.img",
         "carve2.img",
+        "fmt_ntfs_ntfs.img",
+        "fmt_fat32_fat32.img",
+        "fmt_exfat_exfat.img",
+        "fmt_fat32_exfat.img",
     ] {
         let p = dir.join(name);
         let Ok(data) = std::fs::read(&p) else {
             eprintln!("ausente: {name}");
             continue;
         };
+        // Registros/pastas de formatações anteriores, achados uma vez na imagem intacta.
+        let (mut mft_hits, mut dir_hits) = (Vec::new(), Vec::new());
+        if name.starts_with("fmt_") {
+            rk_fs::ntfs::find_records(&data, 0, &mut mft_hits);
+            rk_fs::fat::find_dirs(&data, 0, &mut dir_hits);
+        }
         let base = Arc::new(data);
         let len = base.len() as u64;
         // Metadados ficam no começo (boot, FAT, MFT, diretórios): mira os primeiros 8 MiB.
@@ -121,6 +131,20 @@ fn mutated_images_never_panic_or_hang() {
                 // O conteúdo de cada entrada deve ser legível sem pânico (até 1 MiB).
                 for e in r.entries.iter().take(200) {
                     let _ = rk_core::read_to_vec(&src, e, 1 << 20);
+                }
+            }
+            if name.starts_with("fmt_") {
+                let none = |_: u64, _: u64| None;
+                let rebuilt = rk_fs::ntfs::rebuild(&src, &mft_hits, &[(0, len)], &[], &none);
+                let mut b0 = vec![0u8; 512];
+                let _ = src.read_at(0, &mut b0);
+                let boots: Vec<_> = rk_fs::fat::boot_geometry(&b0).into_iter().collect();
+                let fat = rk_fs::fat::rebuild(&src, &dir_hits, &boots, &[], &[], &Default::default());
+                let results = rebuilt.iter().map(|r| &r.result).chain(fat.iter().map(|f| &f.1));
+                for r in results {
+                    for e in r.entries.iter().take(200) {
+                        let _ = rk_core::read_to_vec(&src, e, 1 << 20);
+                    }
                 }
             }
             // Carving do ext2 (64 MiB) custa ~1 s: uma em cada 5 iterações basta.

@@ -64,6 +64,15 @@ enum Cmd {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+    /// Varredura completa, como a do app: sistemas de arquivos, assinaturas e pastas
+    /// de volumes formatados. Lista os arquivos perdidos (excluídos, órfãos, de
+    /// formatações e por assinatura) e, com `--out`, recupera todos.
+    Deep {
+        source: PathBuf,
+        /// Pasta de destino (precisa existir e estar em outro disco).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Recupera arquivos para uma pasta em OUTRO disco.
     Recover {
         source: PathBuf,
@@ -270,6 +279,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Cmd::Deep { source, out } => deep(&source, out.as_deref())?,
         Cmd::Recover { source, out, partition, deleted } => {
             let out = std::fs::canonicalize(&out)?;
             let fsrc = FileSource::open(&source)?;
@@ -350,6 +360,73 @@ fn hexdump(base: u64, data: &[u8]) -> String {
         out.push_str("|\n");
     }
     out
+}
+
+/// `rk deep`: usa o mesmo motor do app.
+fn deep(source: &std::path::Path, out: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+    let engine = rk_engine::Engine::new(None);
+    let check = |v: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        if v.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(v)
+        } else {
+            Err(v.get("error").and_then(Value::as_str).unwrap_or("erro").to_string().into())
+        }
+    };
+    check(engine.handle(&json!({ "cmd": "open", "path": source.to_string_lossy() })))?;
+    let last = std::sync::Mutex::new(0u64);
+    rk_engine::run_scan(&engine, true, &|ev: Value| {
+        if let (Some(d), Some(t)) = (ev.get("done").and_then(Value::as_u64), ev.get("total").and_then(Value::as_u64)) {
+            let pct = if t == 0 { 100 } else { d.saturating_mul(100) / t };
+            if let Ok(mut l) = last.lock() {
+                if pct >= l.saturating_add(10) {
+                    eprint!("\r  varredura profunda: {pct}%   ");
+                    *l = pct;
+                }
+            }
+        }
+    });
+    eprintln!();
+    let status = check(engine.handle(&json!({ "cmd": "status" })))?;
+    for v in status.get("volumes").and_then(Value::as_array).into_iter().flatten() {
+        println!("== {} — {} ==", field(v, "label").as_str().unwrap_or(""), field(v, "fs").as_str().unwrap_or(""));
+        for w in v.get("warnings").and_then(Value::as_array).into_iter().flatten() {
+            println!("  aviso: {}", w.as_str().unwrap_or(""));
+        }
+    }
+    let mut ids = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = check(engine.handle(&json!({ "cmd": "query", "deleted": true, "offset": offset, "limit": 2000 })))?;
+        let items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        if items.is_empty() {
+            break;
+        }
+        for it in &items {
+            println!(
+                "  {:<26} {:>10}  {}",
+                field(it, "confidence").as_str().unwrap_or(""),
+                human(field(it, "size").as_u64().unwrap_or(0)),
+                field(it, "path").as_str().unwrap_or("")
+            );
+            ids.push(field(it, "id").clone());
+        }
+        offset = offset.saturating_add(items.len() as u64);
+    }
+    println!("  {} arquivo(s) perdido(s) encontrados", ids.len());
+    if let Some(out) = out {
+        let r = check(engine.handle(&json!({ "cmd": "export", "dest": out.to_string_lossy(), "ids": ids })))?;
+        println!("Recuperados: {}; destino: {}", field(&r, "exported"), field(&r, "dest").as_str().unwrap_or(""));
+        for f in r.get("failed").and_then(Value::as_array).into_iter().flatten() {
+            println!("falha {}: {}", field(f, "path").as_str().unwrap_or(""), field(f, "error").as_str().unwrap_or(""));
+        }
+    }
+    Ok(())
+}
+
+/// Campo de um objeto JSON (Null se ausente).
+fn field<'a>(v: &'a serde_json::Value, k: &str) -> &'a serde_json::Value {
+    v.get(k).unwrap_or(&serde_json::Value::Null)
 }
 
 #[cfg(test)]

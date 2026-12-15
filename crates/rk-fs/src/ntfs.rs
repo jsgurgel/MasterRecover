@@ -389,22 +389,49 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
     }
 
     // Raiz e pasta de órfãos virtuais.
-    let root_id = 0usize;
+    let get = |n: u64| records.get(usize::try_from(n).ok()?).and_then(Option::as_ref);
+    let iter = records.iter().enumerate().filter_map(|(i, r)| Some((i as u64, r.as_ref()?)));
+    build_tree(&mut res, "[NTFS]", iter, &get, &boot, src.len_bytes(), &Alloc::Bitmap(bitmap.as_ref()));
+    Some(res)
+}
+
+/// Como saber se um cluster está ocupado hoje.
+enum Alloc<'a> {
+    /// Volume atual: o $Bitmap dele (None = ilegível).
+    Bitmap(Option<&'a Bitmap>),
+    /// Volume anterior (formatado): (offset no volume, tamanho) → ocupado pelo
+    /// sistema de arquivos atual? (None = não se sabe).
+    Old(&'a dyn Fn(u64, u64) -> Option<bool>),
+}
+
+/// Monta a árvore de pastas a partir dos registros (raiz = registro 5).
+fn build_tree<'r>(
+    res: &mut ScanResult,
+    root_name: &str,
+    recs: impl Iterator<Item = (u64, &'r Record)>,
+    get: &dyn Fn(u64) -> Option<&'r Record>,
+    boot: &Boot,
+    vol_len: u64,
+    alloc: &Alloc<'_>,
+) {
+    let old = matches!(alloc, Alloc::Old(_));
+    let root_id = res.entries.len();
     res.entries.push(Entry {
-        id: 0,
+        id: root_id,
         parent: None,
-        name: "[NTFS]".into(),
+        name: root_name.into(),
         is_dir: true,
         size: 0,
         mtime: None,
-        origin: Origin::Live,
+        origin: if old { Origin::Deleted } else { Origin::Live },
         confidence: Confidence::High,
         content: Content::None,
         source: "ntfs".into(),
     });
-    let orphan_id = 1usize;
+    // Excluídos cuja pasta-pai não existe mais.
+    let orphan_id = res.entries.len();
     res.entries.push(Entry {
-        id: 1,
+        id: orphan_id,
         parent: Some(root_id),
         name: "[Órfãos]".into(),
         is_dir: true,
@@ -416,13 +443,10 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
         source: "ntfs".into(),
     });
 
-    // 1ª passada: uma entrada por registro de arquivo/pasta do usuário.
     let mut rec_to_entry: HashMap<u64, usize> = HashMap::new();
     rec_to_entry.insert(5, root_id); // registro 5 = raiz
     let mut pending_parent: Vec<(usize, u64, u16)> = Vec::new();
-    for (i, r) in records.iter().enumerate() {
-        let Some(r) = r else { continue };
-        let i = i as u64;
+    for (i, r) in recs {
         if i < 16 || r.base != 0 {
             continue; // metadados do sistema / registros de extensão
         }
@@ -430,9 +454,10 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
         if fname.parent_rec == 11 {
             continue; // dentro de $Extend
         }
-        let origin = if r.in_use { Origin::Live } else { Origin::Deleted };
+        // Num volume formatado nada mais está "vivo": tudo é perdido.
+        let origin = if r.in_use && !old { Origin::Live } else { Origin::Deleted };
         let mtime = r.si_mtime.or(fname.mtime);
-        // Agrupa os atributos $DATA por nome: "" = fluxo principal, outros = ADS.
+        // Fluxos: o principal (nome vazio) e os alternativos (ADS), cada um com seus trechos.
         let mut groups: Vec<(String, Vec<&DataAttr>)> = Vec::new();
         for d in &r.data {
             match groups.iter_mut().find(|(n, _)| *n == d.name) {
@@ -452,7 +477,7 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
         }
         for (sname, group) in groups {
             let is_main = sname.is_empty();
-            let (content, size, conf) = build_content(&group, &boot, src.len_bytes(), bitmap.as_ref(), origin, r.is_dir);
+            let (content, size, conf) = build_content(&group, boot, vol_len, alloc, origin, r.in_use, r.is_dir);
             let id = res.entries.len();
             res.entries.push(Entry {
                 id,
@@ -475,10 +500,7 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
 
     // 2ª passada: liga cada entrada à pasta-pai (conferindo o número de sequência).
     for (id, prec, pseq) in pending_parent {
-        let parent_ok = records
-            .get(usize::try_from(prec).unwrap_or(usize::MAX))
-            .and_then(|r| r.as_ref())
-            .is_some_and(|p| p.is_dir && (p.seq == pseq || pseq == 0 || p.seq == pseq.wrapping_add(1) && !p.in_use));
+        let parent_ok = get(prec).is_some_and(|p| p.is_dir && (p.seq == pseq || pseq == 0 || p.seq == pseq.wrapping_add(1) && !p.in_use));
         let parent = match rec_to_entry.get(&prec) {
             Some(&p) if parent_ok || prec == 5 => p,
             _ => orphan_id,
@@ -490,15 +512,15 @@ pub fn scan(src: &dyn BlockSource) -> Option<ScanResult> {
             }
         }
     }
-    Some(res)
 }
 
 fn build_content(
     group: &[&DataAttr],
     boot: &Boot,
     vol_len: u64,
-    bitmap: Option<&Bitmap>,
+    alloc: &Alloc<'_>,
     origin: Origin,
+    in_use: bool,
     is_dir: bool,
 ) -> (Content, u64, Confidence) {
     if is_dir || group.is_empty() {
@@ -524,19 +546,275 @@ fn build_content(
                     if off.checked_add(len).is_none_or(|end| end > vol_len) {
                         return (Content::None, size, Confidence::Low);
                     }
-                    if origin != Origin::Live {
-                        match bitmap {
-                            Some(bm) if bm.any_set(*l, *n) => conf = Confidence::Low,
+                    match alloc {
+                        Alloc::Bitmap(_) if origin == Origin::Live => {}
+                        Alloc::Bitmap(Some(bm)) if bm.any_set(*l, *n) => conf = Confidence::Low,
+                        Alloc::Bitmap(Some(_)) => {}
+                        Alloc::Bitmap(None) => conf = conf.min(Confidence::Medium),
+                        Alloc::Old(f) => match f(off, len) {
+                            Some(true) => conf = Confidence::Low,
+                            Some(false) => {}
                             None => conf = conf.min(Confidence::Medium),
-                            _ => {}
-                        }
+                        },
                     }
                     runs.push(Run::Data { offset: off, len });
                 }
             }
         }
     }
+    if matches!(alloc, Alloc::Old(_)) && !in_use {
+        // Já estava excluído antes da formatação: pode ter sido sobrescrito antes dela.
+        conf = conf.min(Confidence::Medium);
+    }
     (Content::Runs(runs), size, conf)
+}
+
+// ------------------------------------------------------------ formatação rápida
+
+/// Teto de registros candidatos guardados durante a varredura profunda.
+pub const MAX_HITS: usize = 2_000_000;
+
+/// Cabeçalho plausível de registro do NTFS 3.1 (que traz o próprio número):
+/// devolve (tamanho do registro, bytes por setor do fixup, número do registro).
+fn record_header(b: &[u8]) -> Option<(u64, u64, u64)> {
+    if bytes_at(b, 0, 4)? != b"FILE" || u16_at(b, 4)? != 0x30 {
+        return None;
+    }
+    let usa_cnt = u64::from(u16_at(b, 6)?);
+    let first = u32::from(u16_at(b, 0x14)?);
+    let used = u32_at(b, 0x18)?;
+    let rs = u64::from(u32_at(b, 0x1C)?);
+    if !(rs == 1024 || rs == 4096) || usa_cnt < 2 || rs % (usa_cnt - 1) != 0 {
+        return None;
+    }
+    let bps = rs / (usa_cnt - 1);
+    if !(256..=4096).contains(&bps) || !bps.is_power_of_two() || first < 0x38 || first >= used || u64::from(used) > rs {
+        return None;
+    }
+    Some((rs, bps, u64::from(u32_at(b, 0x2C)?)))
+}
+
+/// Procura registros de arquivo em `buf`, que começa no offset absoluto `base`,
+/// nas posições alinhadas a 512 bytes. Acrescenta os offsets em `out` (até [`MAX_HITS`]).
+pub fn find_records(buf: &[u8], base: u64, out: &mut Vec<u64>) {
+    let mut i = usize::try_from((512 - base % 512) % 512).unwrap_or(usize::MAX);
+    while let Some(b) = buf.get(i..) {
+        if b.len() < 0x30 || out.len() >= MAX_HITS {
+            return;
+        }
+        if b.starts_with(b"FILE") && record_header(b).is_some() {
+            out.push(base.saturating_add(i as u64));
+        }
+        i = i.saturating_add(512);
+    }
+}
+
+/// Lê e decodifica o registro em `off`: (número, registro).
+fn read_record_at(src: &dyn BlockSource, off: u64) -> Option<(u64, Record)> {
+    let mut h = [0u8; 0x30];
+    src.read_exact_at(off, &mut h).ok()?;
+    let (rs, bps, num) = record_header(&h)?;
+    let mut rec = vec![0u8; usize::try_from(rs).ok()?];
+    src.read_exact_at(off, &mut rec).ok()?;
+    if !apply_fixup(&mut rec, usize::try_from(bps).ok()?) {
+        return None;
+    }
+    Some((num, parse_record(&rec)?))
+}
+
+fn unnamed_runs(r: &Record) -> Option<&[(Option<u64>, u64)]> {
+    r.data.iter().find(|d| d.name.is_empty() && d.resident.is_none() && d.start_vcn == 0).map(|d| d.runs.as_slice())
+}
+
+fn runs_to_ranges(runs: &[(Option<u64>, u64)], cs: u64, out: &mut Vec<(u64, u64)>) {
+    for (lcn, n) in runs {
+        if let (Some(a), Some(len)) = (lcn.and_then(|l| l.checked_mul(cs)), n.checked_mul(cs)) {
+            out.push((a, a.saturating_add(len)));
+        }
+    }
+}
+
+/// Faixas (relativas ao volume) da $MFT e da $MFTMirr atuais: os registros que
+/// estão nelas já aparecem na varredura normal.
+pub fn mft_ranges(src: &dyn BlockSource) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut b0 = vec![0u8; 512];
+    if src.read_exact_at(0, &mut b0).is_err() {
+        return out;
+    }
+    let Some(boot) = parse_boot(&b0) else { return out };
+    let Some(mft_off) = boot.mft_lcn.checked_mul(boot.cluster_size) else { return out };
+    for k in 0..2u64 {
+        let Some(off) = boot.record_size.checked_mul(k).and_then(|x| x.checked_add(mft_off)) else { continue };
+        if let Some((_, r)) = read_record_at(src, off) {
+            runs_to_ranges(unnamed_runs(&r).unwrap_or_default(), boot.cluster_size, &mut out);
+        }
+    }
+    out
+}
+
+/// Clusters ocupados hoje segundo o $Bitmap (faixas relativas ao volume).
+pub fn allocated_ranges(src: &dyn BlockSource) -> Option<Vec<(u64, u64)>> {
+    let mut b0 = vec![0u8; 512];
+    src.read_exact_at(0, &mut b0).ok()?;
+    let boot = parse_boot(&b0)?;
+    let off = boot.mft_lcn.checked_mul(boot.cluster_size)?.checked_add(boot.record_size.checked_mul(6)?)?;
+    let (_, r) = read_record_at(src, off)?;
+    let d = r.data.iter().find(|d| d.name.is_empty())?;
+    let bm = match &d.resident {
+        Some(v) => v.clone(),
+        None => read_runs(src, &boot, &d.runs, d.real_size.min(MAX_BITMAP))?,
+    };
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (i, byte) in bm.iter().enumerate() {
+        if *byte == 0 {
+            continue;
+        }
+        for bit in 0..8u64 {
+            if byte & (1u8 << bit) == 0 {
+                continue;
+            }
+            let lcn = (i as u64).saturating_mul(8).saturating_add(bit);
+            let a = lcn.saturating_mul(boot.cluster_size);
+            let b = a.saturating_add(boot.cluster_size);
+            match out.last_mut() {
+                Some(last) if last.1 == a => last.1 = b,
+                _ => out.push((a, b)),
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Uma MFT anterior (de antes de uma formatação) remontada.
+#[derive(Debug, Clone)]
+pub struct Rebuilt {
+    /// Início do volume antigo na fonte.
+    pub start: u64,
+    pub len: u64,
+    pub result: ScanResult,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Geo {
+    start: u64,
+    len: u64,
+    boot: Boot,
+}
+
+/// Remonta as árvores de pastas de MFTs anteriores a partir dos registros achados
+/// pela varredura profunda ([`find_records`]).
+///
+/// - `hits`: offsets absolutos dos registros;
+/// - `volumes`: (início, tamanho) dos volumes conhecidos (partições);
+/// - `exclude`: faixas absolutas ordenadas a ignorar (MFTs atuais e arquivos vivos);
+/// - `in_use(off, len)`: a faixa absoluta está ocupada pelo sistema de arquivos atual?
+///
+/// A geometria (início do volume e tamanho do cluster) vem do setor de boot atual,
+/// da cópia de segurança no fim do volume ou, se ambos sumiram, do registro 0 antigo
+/// conferido com a $MFTMirr.
+pub fn rebuild(
+    src: &dyn BlockSource,
+    hits: &[u64],
+    volumes: &[(u64, u64)],
+    exclude: &[(u64, u64)],
+    in_use: &dyn Fn(u64, u64) -> Option<bool>,
+) -> Vec<Rebuilt> {
+    let total = src.len_bytes();
+    let excluded = |off: u64| {
+        let i = exclude.partition_point(|&(_, b)| b <= off);
+        exclude.get(i).is_some_and(|&(a, _)| a <= off)
+    };
+    let mut hits: Vec<u64> = hits.iter().copied().filter(|&h| !excluded(h)).collect();
+    hits.sort_unstable();
+    hits.dedup();
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let mut geos: Vec<Geo> = Vec::new();
+    let mut sector = vec![0u8; 512];
+    for &(start, len) in volumes {
+        let mut found = None;
+        for at in [Some(start), start.checked_add(len).and_then(|e| e.checked_sub(512))] {
+            let Some(at) = at else { continue };
+            if src.read_exact_at(at, &mut sector).is_ok() {
+                if let Some(boot) = parse_boot(&sector) {
+                    found = Some(boot);
+                    break;
+                }
+            }
+        }
+        if let Some(boot) = found {
+            geos.push(Geo { start, len, boot });
+        }
+    }
+    // Registro 0 antigo: a $MFT aponta para si mesma; testa cada tamanho de cluster e
+    // confirma pela $MFTMirr (cópia do registro 0 no lugar que o registro 1 indica).
+    for &off in &hits {
+        let Some((0, r0)) = read_record_at(src, off) else { continue };
+        let Some(&(Some(lcn0), _)) = unnamed_runs(&r0).and_then(<[_]>::first) else { continue };
+        let mut h = [0u8; 0x30];
+        if src.read_exact_at(off, &mut h).is_err() {
+            continue;
+        }
+        let Some((rs, bps, _)) = record_header(&h) else { continue };
+        let Some((1, r1)) = off.checked_add(rs).and_then(|o| read_record_at(src, o)) else { continue };
+        let Some(&(Some(mirr), _)) = unnamed_runs(&r1).and_then(<[_]>::first) else { continue };
+        for shift in 9..=21u32 {
+            let cs = 1u64 << shift;
+            let Some(start) = lcn0.checked_mul(cs).and_then(|x| off.checked_sub(x)) else { continue };
+            if start % 512 != 0 || geos.iter().any(|g| g.start == start) {
+                continue;
+            }
+            let ok =
+                mirr.checked_mul(cs).and_then(|x| x.checked_add(start)).and_then(|m| read_record_at(src, m)).is_some_and(|(n, _)| n == 0);
+            if ok {
+                let boot = Boot { bytes_per_sector: bps, cluster_size: cs, total_sectors: 0, mft_lcn: lcn0, record_size: rs };
+                geos.push(Geo { start, len: total.saturating_sub(start), boot });
+                break;
+            }
+        }
+    }
+    geos.sort_by_key(|g| g.start);
+
+    let mut out = Vec::new();
+    for (gi, g) in geos.iter().enumerate() {
+        let end = g.start.saturating_add(g.len).min(geos.get(gi + 1).map_or(u64::MAX, |n| n.start));
+        let lo = hits.partition_point(|&h| h < g.start);
+        let hi = hits.partition_point(|&h| h < end);
+        let mut recs: HashMap<u64, Record> = HashMap::new();
+        for &off in hits.get(lo..hi).unwrap_or_default() {
+            let Some((num, r)) = read_record_at(src, off) else { continue };
+            match recs.get(&num) {
+                // Duplicado: fica o mais novo (sequência maior; empate: o que estava em uso).
+                Some(p) if (p.seq, p.in_use) >= (r.seq, r.in_use) => {}
+                _ => {
+                    recs.insert(num, r);
+                }
+            }
+        }
+        let ext: Vec<(u64, Vec<DataAttr>)> =
+            recs.values().filter(|r| r.base != 0 && !r.data.is_empty()).map(|r| (r.base, r.data.clone())).collect();
+        for (b, data) in ext {
+            if let Some(base) = recs.get_mut(&b) {
+                base.data.extend(data);
+            }
+        }
+        if !recs.iter().any(|(&n, r)| n >= 16 && r.base == 0 && !r.names.is_empty()) {
+            continue;
+        }
+        let mut order: Vec<(u64, &Record)> = recs.iter().map(|(&n, r)| (n, r)).collect();
+        order.sort_by_key(|(n, _)| *n);
+        let get = |n: u64| recs.get(&n);
+        let start = g.start;
+        let check = move |off: u64, len: u64| in_use(start.checked_add(off)?, len);
+        let mut res = ScanResult::default();
+        build_tree(&mut res, "[NTFS anterior]", order.into_iter(), &get, &g.boot, g.len, &Alloc::Old(&check));
+        if res.entries.len() > 2 {
+            out.push(Rebuilt { start: g.start, len: g.len, result: res });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -571,5 +849,27 @@ mod tests {
             let _ = parse_record(&rec);
             let _ = parse_boot(&rec);
         }
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn finds_record_headers_only_when_plausible() {
+        let mut buf = vec![0u8; 8192];
+        let mut put = |at: usize, alloc: u32, usa_cnt: u16| {
+            buf[at..at + 4].copy_from_slice(b"FILE");
+            buf[at + 4..at + 6].copy_from_slice(&0x30u16.to_le_bytes());
+            buf[at + 6..at + 8].copy_from_slice(&usa_cnt.to_le_bytes());
+            buf[at + 0x14..at + 0x16].copy_from_slice(&0x38u16.to_le_bytes());
+            buf[at + 0x18..at + 0x1C].copy_from_slice(&0x100u32.to_le_bytes());
+            buf[at + 0x1C..at + 0x20].copy_from_slice(&alloc.to_le_bytes());
+            buf[at + 0x2C..at + 0x30].copy_from_slice(&42u32.to_le_bytes());
+        };
+        put(0, 1024, 3); // válido
+        put(2048, 1000, 3); // tamanho impossível
+        put(4096, 1024, 1); // fixup impossível
+        let mut out = Vec::new();
+        find_records(&buf, 0, &mut out);
+        assert_eq!(out, vec![0]);
+        assert_eq!(record_header(&buf), Some((1024, 512, 42)));
     }
 }

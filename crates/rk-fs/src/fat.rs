@@ -1,7 +1,7 @@
 //! FAT32 e exFAT: arquivos vivos e excluídos a partir das entradas de diretório
 //! (guia, seções 7.2 e 7.3).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rk_block::BlockSource;
 use rk_core::bytes::{bytes_at, u16_at, u32_at, u64_at, u8_at, utf16le};
@@ -75,6 +75,9 @@ struct Alloc {
     /// Largura das entradas da FAT: 12, 16 ou 32 (exFAT usa 32).
     bits: u8,
     bitmap: Option<Vec<u8>>,
+    /// Volume anterior (formatado): a FAT antiga se perdeu; "ocupado" passa a
+    /// significar ocupado pelo sistema de arquivos atual (faixas absolutas ordenadas).
+    old: Option<(Geo, Vec<(u64, u64)>)>,
 }
 
 impl Alloc {
@@ -102,6 +105,12 @@ impl Alloc {
         }
     }
     fn is_allocated(&self, c: u64) -> bool {
+        if let Some((geo, used)) = &self.old {
+            let Some(a) = geo.cluster_offset(c) else { return true };
+            let b = a.saturating_add(geo.cluster_size);
+            let i = used.partition_point(|&(_, e)| e <= a);
+            return used.get(i).is_some_and(|&(s, _)| s < b);
+        }
         if let Some(bm) = &self.bitmap {
             let Some(i) = c.checked_sub(2) else { return true };
             let Ok(byte) = usize::try_from(i / 8) else { return true };
@@ -204,7 +213,9 @@ impl Ctx<'_> {
             return (Content::None, Confidence::Low);
         }
         let contiguous_list = || (0..n).map(|i| start.saturating_add(i)).collect::<Vec<u64>>();
-        let (clusters, conf) = if contiguous {
+        // Volume anterior: a FAT antiga sumiu e as ocupações de hoje não dizem nada
+        // sobre a ordem antiga; o melhor palpite é a contiguidade.
+        let (clusters, conf) = if contiguous || self.alloc.old.is_some() {
             let list = contiguous_list();
             let conf = if deleted && list.iter().any(|&c| self.alloc.is_allocated(c)) { Confidence::Low } else { Confidence::High };
             (list, conf)
@@ -267,7 +278,8 @@ fn sfn_to_string(sfn: &[u8], first: u8) -> String {
     }
 }
 
-pub fn scan_fat32(src: &dyn BlockSource) -> Option<ScanResult> {
+/// Geometria, FAT e cluster da raiz de um FAT32.
+fn open_fat32(src: &dyn BlockSource) -> Option<(Geo, Alloc, u64)> {
     let b = read_bytes(src, 0, 512)?;
     if !is_fat32(&b) {
         return None;
@@ -290,19 +302,20 @@ pub fn scan_fat32(src: &dyn BlockSource) -> Option<ScanResult> {
     let geo = Geo { cluster_size: bps.checked_mul(spc)?, heap_offset: data_start.checked_mul(bps)?, cluster_count };
     let fat_len = fatsz.checked_mul(bps)?.min(MAX_FAT_BYTES).min(cluster_count.checked_add(2)?.checked_mul(4)?);
     let fat = read_bytes(src, reserved.checked_mul(bps)?, fat_len)?;
-    let mut ctx = Ctx {
-        src,
-        geo,
-        alloc: Alloc { fat, exfat: false, bits: 32, bitmap: None },
-        res: ScanResult::default(),
-        fsname: "fat32",
-        visited_dirs: HashSet::new(),
-    };
+    Some((geo, Alloc { fat, exfat: false, bits: 32, bitmap: None, old: None }, root))
+}
+
+pub fn scan_fat32(src: &dyn BlockSource) -> Option<ScanResult> {
+    fat32_ctx(src).map(|c| c.res)
+}
+
+fn fat32_ctx(src: &dyn BlockSource) -> Option<Ctx<'_>> {
+    let (geo, alloc, root) = open_fat32(src)?;
+    let mut ctx = Ctx { src, geo, alloc, res: ScanResult::default(), fsname: "fat32", visited_dirs: HashSet::new() };
     let root_id = ctx.push(dir_entry("[FAT32]", None, Origin::Live, "fat32"))?;
-    let orphan_id = ctx.push(dir_entry("[Órfãos]", Some(root_id), Origin::Orphan, "fat32"))?;
-    let _ = orphan_id;
+    ctx.push(dir_entry("[Órfãos]", Some(root_id), Origin::Orphan, "fat32"))?;
     walk_fat_dir(&mut ctx, root, root_id, false, 0);
-    Some(ctx.res)
+    Some(ctx)
 }
 
 fn dir_entry(name: &str, parent: Option<usize>, origin: Origin, source: &'static str) -> Entry {
@@ -324,9 +337,13 @@ fn walk_fat_dir(ctx: &mut Ctx<'_>, start: u64, parent: usize, deleted_dir: bool,
     if depth > MAX_DEPTH || !ctx.visited_dirs.insert(start) {
         return;
     }
-    let clusters = if deleted_dir {
-        // Cadeia perdida: lê clusters contíguos livres até achar o fim do diretório.
-        guess_deleted_clusters(&ctx.alloc, &ctx.geo, start, 16).map(|(c, _)| c)
+    let clusters = if ctx.alloc.old.is_some() {
+        // Volume anterior: clusters seguidos (a leitura para no fim do diretório).
+        Some((0..16u64).map(|i| start.saturating_add(i)).filter(|&c| ctx.geo.cluster_offset(c).is_some()).collect())
+    } else if deleted_dir {
+        // Cadeia perdida: lê clusters contíguos livres até achar o fim do diretório;
+        // se nem isso der, ao menos o primeiro.
+        guess_deleted_clusters(&ctx.alloc, &ctx.geo, start, 16).map(|(c, _)| c).or_else(|| Some(vec![start]))
     } else {
         ctx.alloc.chain(&ctx.geo, start, MAX_DIR_CLUSTERS)
     };
@@ -505,7 +522,8 @@ pub fn fat1x_kind(b: &[u8]) -> Option<u8> {
     parse_fat1x(b).map(|p| p.bits)
 }
 
-pub fn scan_fat1x(src: &dyn BlockSource) -> Option<ScanResult> {
+/// Geometria, FAT e (offset, tamanho) da raiz fixa de um FAT12/16.
+fn open_fat1x(src: &dyn BlockSource) -> Option<(Geo, Alloc, u64, u64)> {
     let b = read_bytes(src, 0, 512)?;
     let p = parse_fat1x(&b)?;
     let root_off = p.reserved.checked_add(p.nfats.checked_mul(p.fatsz)?)?.checked_mul(p.bps)?;
@@ -515,20 +533,23 @@ pub fn scan_fat1x(src: &dyn BlockSource) -> Option<ScanResult> {
     let cluster_count = p.total.checked_sub(data_start)? / p.spc;
     let geo = Geo { cluster_size: p.bps.checked_mul(p.spc)?, heap_offset: data_start.checked_mul(p.bps)?, cluster_count };
     let fat = read_bytes(src, p.reserved.checked_mul(p.bps)?, p.fatsz.checked_mul(p.bps)?.min(MAX_FAT_BYTES))?;
-    let name: &'static str = if p.bits == 12 { "fat12" } else { "fat16" };
-    let mut ctx = Ctx {
-        src,
-        geo,
-        alloc: Alloc { fat, exfat: false, bits: p.bits, bitmap: None },
-        res: ScanResult::default(),
-        fsname: name,
-        visited_dirs: HashSet::new(),
-    };
-    let root_id = ctx.push(dir_entry(if p.bits == 12 { "[FAT12]" } else { "[FAT16]" }, None, Origin::Live, name))?;
+    Some((geo, Alloc { fat, exfat: false, bits: p.bits, bitmap: None, old: None }, root_off, root_len))
+}
+
+pub fn scan_fat1x(src: &dyn BlockSource) -> Option<ScanResult> {
+    fat1x_ctx(src).map(|c| c.res)
+}
+
+fn fat1x_ctx(src: &dyn BlockSource) -> Option<Ctx<'_>> {
+    let (geo, alloc, root_off, root_len) = open_fat1x(src)?;
+    let name: &'static str = if alloc.bits == 12 { "fat12" } else { "fat16" };
+    let label = if alloc.bits == 12 { "[FAT12]" } else { "[FAT16]" };
+    let mut ctx = Ctx { src, geo, alloc, res: ScanResult::default(), fsname: name, visited_dirs: HashSet::new() };
+    let root_id = ctx.push(dir_entry(label, None, Origin::Live, name))?;
     ctx.push(dir_entry("[Órfãos]", Some(root_id), Origin::Orphan, name))?;
     let root = read_bytes(src, root_off, root_len)?;
     walk_fat_entries(&mut ctx, &root, root_id, false, 0);
-    Some(ctx.res)
+    Some(ctx)
 }
 
 // --------------------------------------------------------------------------- exFAT
@@ -537,7 +558,8 @@ pub fn is_exfat(b: &[u8]) -> bool {
     bytes_at(b, 3, 8) == Some(b"EXFAT   ")
 }
 
-pub fn scan_exfat(src: &dyn BlockSource) -> Option<ScanResult> {
+/// Geometria, FAT (com o bitmap de alocação, se legível) e cluster da raiz de um exFAT.
+fn open_exfat(src: &dyn BlockSource) -> Option<(Geo, Alloc, u64)> {
     let b = read_bytes(src, 0, 512)?;
     if !is_exfat(&b) {
         return None;
@@ -555,24 +577,17 @@ pub fn scan_exfat(src: &dyn BlockSource) -> Option<ScanResult> {
     let root = u64::from(u32_at(&b, 96)?);
     let geo = Geo { cluster_size: 1u64 << bps_shift.checked_add(spc_shift)?, heap_offset: heap, cluster_count: count };
     let fat = read_bytes(src, fat_off, fat_len.min(MAX_FAT_BYTES).min(count.checked_add(2)?.checked_mul(4)?))?;
-    let mut ctx = Ctx {
-        src,
-        geo,
-        alloc: Alloc { fat, exfat: true, bits: 32, bitmap: None },
-        res: ScanResult::default(),
-        fsname: "exfat",
-        visited_dirs: HashSet::new(),
-    };
+    let mut alloc = Alloc { fat, exfat: true, bits: 32, bitmap: None, old: None };
     // Bitmap de alocação: entrada 0x81 no diretório raiz.
-    if let Some(rc) = ctx.alloc.chain(&ctx.geo, root, MAX_DIR_CLUSTERS) {
-        if let Some(rd) = read_clusters(src, &ctx.geo, &rc) {
+    if let Some(rc) = alloc.chain(&geo, root, MAX_DIR_CLUSTERS) {
+        if let Some(rd) = read_clusters(src, &geo, &rc) {
             for e in rd.chunks_exact(32) {
                 if u8_at(e, 0) == Some(0x81) {
                     let (c, len) = (u64::from(u32_at(e, 20).unwrap_or(0)), u64_at(e, 24).unwrap_or(0));
                     let need = count.div_ceil(8);
                     if len >= need {
-                        if let Some(off) = ctx.geo.cluster_offset(c) {
-                            ctx.alloc.bitmap = read_bytes(src, off, need);
+                        if let Some(off) = geo.cluster_offset(c) {
+                            alloc.bitmap = read_bytes(src, off, need);
                         }
                     }
                     break;
@@ -580,12 +595,29 @@ pub fn scan_exfat(src: &dyn BlockSource) -> Option<ScanResult> {
             }
         }
     }
+    Some((geo, alloc, root))
+}
+
+pub fn scan_exfat(src: &dyn BlockSource) -> Option<ScanResult> {
+    exfat_ctx(src).map(|c| c.res)
+}
+
+fn exfat_ctx(src: &dyn BlockSource) -> Option<Ctx<'_>> {
+    let (geo, alloc, root) = open_exfat(src)?;
+    let mut ctx = Ctx { src, geo, alloc, res: ScanResult::default(), fsname: "exfat", visited_dirs: HashSet::new() };
     if ctx.alloc.bitmap.is_none() {
         ctx.res.warnings.push("bitmap de alocação do exFAT ilegível".into());
     }
     let root_id = ctx.push(dir_entry("[exFAT]", None, Origin::Live, "exfat"))?;
     walk_exfat_dir(&mut ctx, root, None, root_id, false, 0);
-    Some(ctx.res)
+    Some(ctx)
+}
+
+/// Offsets (relativos ao volume) das pastas que a varredura normal já percorre,
+/// vivas ou excluídas: não são de uma formatação anterior.
+pub fn known_dir_offsets(src: &dyn BlockSource) -> Vec<u64> {
+    let Some(ctx) = exfat_ctx(src).or_else(|| fat32_ctx(src)).or_else(|| fat1x_ctx(src)) else { return Vec::new() };
+    ctx.visited_dirs.iter().filter_map(|&c| ctx.geo.cluster_offset(c)).collect()
 }
 
 fn entry_set_checksum(set: &[[u8; 32]], deleted: bool) -> u16 {
@@ -705,6 +737,376 @@ fn walk_exfat_dir(ctx: &mut Ctx<'_>, start: u64, size_hint: Option<(u64, bool)>,
     }
 }
 
+// ------------------------------------------------------------ formatação rápida
+
+/// Teto de pastas candidatas guardadas durante a varredura profunda.
+pub const MAX_DIR_HITS: usize = 1_000_000;
+
+/// Início de um cluster de pasta FAT ("." e ".."): (cluster da própria pasta, da pai).
+fn fat_dot(b: &[u8]) -> Option<(u64, u64)> {
+    let (e0, e1) = (bytes_at(b, 0, 32)?, bytes_at(b, 32, 32)?);
+    if bytes_at(e0, 0, 11)? != b".          " || bytes_at(e1, 0, 11)? != b"..         " {
+        return None;
+    }
+    if u8_at(e0, 11)? & 0x10 == 0 || u8_at(e1, 11)? & 0x10 == 0 {
+        return None;
+    }
+    let cl = |e: &[u8]| -> Option<u64> { Some((u64::from(u16_at(e, 20)?) << 16) | u64::from(u16_at(e, 26)?)) };
+    let me = cl(e0)?;
+    (me >= 2).then_some(())?;
+    Some((me, cl(e1)?))
+}
+
+/// Conjunto de entradas exFAT válido no início de `b` (checksum conferido):
+/// (é pasta, 1º cluster, tamanho, sem cadeia na FAT, nº de entradas).
+fn exfat_set(b: &[u8]) -> Option<(bool, u64, u64, bool, usize)> {
+    let t = u8_at(b, 0)?;
+    if t != 0x85 && t != 0x05 {
+        return None;
+    }
+    let sec = usize::from(u8_at(b, 1)?);
+    if !(2..=18).contains(&sec) {
+        return None;
+    }
+    let mut set: Vec<[u8; 32]> = Vec::with_capacity(sec + 1);
+    for k in 0..=sec {
+        set.push(bytes_at(b, k.checked_mul(32)?, 32)?.try_into().ok()?);
+    }
+    let in_use_bit = t & 0x80;
+    let st = set.get(1)?;
+    if st[0] != (0x40 | in_use_bit) || !set.iter().skip(2).all(|x| x[0] == (0x41 | in_use_bit)) {
+        return None;
+    }
+    if entry_set_checksum(&set, t == 0x05) != u16_at(b, 2)? {
+        return None;
+    }
+    let attrs = u16_at(b, 4)?;
+    Some((attrs & 0x10 != 0, u64::from(u32_at(st, 20)?), u64_at(st, 24)?, st[1] & 0x02 != 0, sec + 1))
+}
+
+/// Procura começos de pasta FAT (false) e exFAT (true) em `buf`, que começa no
+/// offset absoluto `base`, nas posições alinhadas a 512 bytes.
+pub fn find_dirs(buf: &[u8], base: u64, out: &mut Vec<(u64, bool)>) {
+    let mut i = usize::try_from((512 - base % 512) % 512).unwrap_or(usize::MAX);
+    while let Some(b) = buf.get(i..) {
+        if b.len() < 64 || out.len() >= MAX_DIR_HITS {
+            return;
+        }
+        let off = base.saturating_add(i as u64);
+        match b.first() {
+            Some(b'.') if fat_dot(b).is_some() => out.push((off, false)),
+            Some(0x85 | 0x05) if exfat_set(b).is_some() => out.push((off, true)),
+            _ => {}
+        }
+        i = i.saturating_add(512);
+    }
+}
+
+/// Geometria lida só do setor de boot de um FAT12/16/32 ou exFAT:
+/// (tamanho do cluster, início da área de dados, nº de clusters, é exFAT).
+pub fn boot_geometry(b: &[u8]) -> Option<(u64, u64, u64, bool)> {
+    if is_exfat(b) {
+        let bps_shift = u32::from(u8_at(b, 108)?);
+        let spc_shift = u32::from(u8_at(b, 109)?);
+        if !(9..=12).contains(&bps_shift) || bps_shift.checked_add(spc_shift)? > 25 {
+            return None;
+        }
+        let heap = u64::from(u32_at(b, 88)?).checked_mul(1u64 << bps_shift)?;
+        return Some((1u64 << (bps_shift + spc_shift), heap, u64::from(u32_at(b, 92)?), true));
+    }
+    if is_fat32(b) {
+        let bps = u64::from(u16_at(b, 0x0B)?);
+        let spc = u64::from(u8_at(b, 0x0D)?);
+        if !(512..=4096).contains(&bps) || !bps.is_power_of_two() || spc == 0 || !spc.is_power_of_two() {
+            return None;
+        }
+        let data = u64::from(u16_at(b, 0x0E)?).checked_add(u64::from(u8_at(b, 0x10)?).checked_mul(u64::from(u32_at(b, 0x24)?))?)?;
+        let count = u64::from(u32_at(b, 0x20)?).checked_sub(data)? / spc;
+        return Some((bps.checked_mul(spc)?, data.checked_mul(bps)?, count, false));
+    }
+    let p = parse_fat1x(b)?;
+    let root_secs = p.root_entries.checked_mul(32)?.checked_add(p.bps - 1)? / p.bps;
+    let data = p.reserved.checked_add(p.nfats.checked_mul(p.fatsz)?)?.checked_add(root_secs)?;
+    Some((p.bps.checked_mul(p.spc)?, data.checked_mul(p.bps)?, p.total.checked_sub(data)? / p.spc, false))
+}
+
+/// Faixas (relativas ao volume) ocupadas hoje: metadados e clusters alocados.
+pub fn allocated_ranges(src: &dyn BlockSource) -> Option<Vec<(u64, u64)>> {
+    let (geo, alloc) = match open_exfat(src) {
+        Some((g, a, _)) => (g, a),
+        None => match open_fat32(src) {
+            Some((g, a, _)) => (g, a),
+            None => open_fat1x(src).map(|(g, a, _, _)| (g, a))?,
+        },
+    };
+    let mut out: Vec<(u64, u64)> = metadata_ranges(src).unwrap_or_else(|| vec![(0, geo.heap_offset)]);
+    for c in 2..geo.cluster_count.saturating_add(2) {
+        if !alloc.is_allocated(c) {
+            continue;
+        }
+        let Some(a) = geo.cluster_offset(c) else { continue };
+        let b = a.saturating_add(geo.cluster_size);
+        match out.last_mut() {
+            Some(last) if last.1 == a => last.1 = b,
+            _ => out.push((a, b)),
+        }
+    }
+    Some(out)
+}
+
+/// Estruturas gravadas pela formatação antes da área de dados (boot e FATs; no
+/// FAT12/16 também a raiz fixa). O resto dessa região é só alinhamento e pode
+/// conter dados de um sistema anterior.
+fn metadata_ranges(src: &dyn BlockSource) -> Option<Vec<(u64, u64)>> {
+    let b = read_bytes(src, 0, 512)?;
+    if is_exfat(&b) {
+        let bps = 1u64 << u32::from(u8_at(&b, 108)?).min(12);
+        let fat_off = u64::from(u32_at(&b, 80)?).checked_mul(bps)?;
+        let fat_len = u64::from(u32_at(&b, 84)?).checked_mul(bps)?.checked_mul(u64::from(u8_at(&b, 110)?.max(1)))?;
+        return Some(vec![(0, bps.checked_mul(24)?), (fat_off, fat_off.checked_add(fat_len)?)]);
+    }
+    if is_fat32(&b) {
+        let bps = u64::from(u16_at(&b, 0x0B)?);
+        let reserved = u64::from(u16_at(&b, 0x0E)?).checked_mul(bps)?;
+        let fats = u64::from(u8_at(&b, 0x10)?).checked_mul(u64::from(u32_at(&b, 0x24)?))?.checked_mul(bps)?;
+        return Some(vec![(0, reserved.checked_add(fats)?)]);
+    }
+    None
+}
+
+/// Remonta pastas de volumes FAT/exFAT formatados a partir das pastas achadas pela
+/// varredura profunda ([`find_dirs`]). As árvores usam offsets absolutos (o volume
+/// "anterior" é a fonte inteira).
+///
+/// - `boots`: geometrias dos volumes atuais (absolutas: cluster, início dos dados,
+///   nº de clusters, exFAT); uma formatação rápida costuma manter a mesma;
+/// - `exclude`: faixas absolutas ordenadas a ignorar (arquivos vivos: uma imagem
+///   de disco guardada num arquivo não é um volume anterior);
+/// - `used`: faixas absolutas ordenadas ocupadas pelo sistema de arquivos atual
+///   (dão a confiança: o que caiu nelas provavelmente foi sobrescrito);
+/// - `known`: offsets absolutos de pastas que a varredura normal já percorre
+///   ([`known_dir_offsets`]), inclusive as excluídas.
+///
+/// Sem geometria conhecida, ela é deduzida: cada pasta FAT diz o próprio número de
+/// cluster (entrada "."); no exFAT, as pastas-filhas citadas por outras pastas.
+pub fn rebuild(
+    src: &dyn BlockSource,
+    hits: &[(u64, bool)],
+    boots: &[(u64, u64, u64, bool)],
+    exclude: &[(u64, u64)],
+    used: &[(u64, u64)],
+    known: &HashSet<u64>,
+) -> Vec<(String, ScanResult)> {
+    let total = src.len_bytes();
+    let excluded = |off: u64| {
+        let i = exclude.partition_point(|&(_, b)| b <= off);
+        exclude.get(i).is_some_and(|&(a, _)| a <= off)
+    };
+    let mut out = Vec::new();
+    for exfat in [false, true] {
+        let mut hs: Vec<u64> = hits.iter().filter(|h| h.1 == exfat && !excluded(h.0) && !known.contains(&h.0)).map(|h| h.0).collect();
+        hs.sort_unstable();
+        hs.dedup();
+        if hs.is_empty() {
+            continue;
+        }
+        // Evidências (offset, nº do cluster) para deduzir a geometria.
+        let mut sector = vec![0u8; 4096];
+        let mut pairs: Vec<(u64, u64)> = Vec::new();
+        let mut fat_info: HashMap<u64, (u64, u64)> = HashMap::new(); // offset → (próprio, pai)
+        let mut ex_refs: Vec<u64> = Vec::new();
+        for &h in &hs {
+            let Ok(n) = src.read_at(h, &mut sector) else { continue };
+            let b = sector.get(..n).unwrap_or_default();
+            if exfat {
+                let mut k = 0usize;
+                while let Some(rest) = b.get(k..) {
+                    match exfat_set(rest) {
+                        Some((is_dir, first, _, _, n)) => {
+                            if is_dir && first >= 2 && ex_refs.len() < 256 {
+                                ex_refs.push(first);
+                            }
+                            k = k.saturating_add(n.saturating_mul(32));
+                        }
+                        None => k = k.saturating_add(32),
+                    }
+                    if k >= 512 {
+                        break;
+                    }
+                }
+            } else if let Some((me, parent)) = fat_dot(b) {
+                fat_info.insert(h, (me, parent));
+                pairs.push((h, me));
+            }
+        }
+        if exfat {
+            ex_refs.sort_unstable();
+            ex_refs.dedup();
+            for &c in &ex_refs {
+                for &h in hs.iter().take(1024) {
+                    pairs.push((h, c));
+                }
+            }
+        }
+        let mut votes: HashMap<(u64, u64), u32> = HashMap::new();
+        for shift in 9..=if exfat { 25u32 } else { 19 } {
+            let cs = 1u64 << shift;
+            for &(h, c) in &pairs {
+                if let Some(base) = c.checked_mul(cs).and_then(|x| h.checked_sub(x)) {
+                    *votes.entry((cs, base)).or_insert(0) += 1;
+                }
+            }
+        }
+        // Geometrias atuais (do mesmo tipo) ganham um voto a mais.
+        for &(cs, heap, _, ex) in boots {
+            if ex == exfat {
+                if let Some(base) = cs.checked_mul(2).and_then(|x| heap.checked_sub(x)) {
+                    *votes.entry((cs, base)).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut cands: Vec<((u64, u64), u32)> = votes.into_iter().filter(|(_, n)| *n >= 2).collect();
+        cands.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut claimed: HashSet<u64> = HashSet::new();
+        let mut taken = 0usize;
+        for ((cs, base), _) in cands {
+            if taken >= 8 {
+                break;
+            }
+            let Some(heap) = base.checked_add(cs.saturating_mul(2)) else { continue };
+            let count = boots
+                .iter()
+                .find(|b| b.0 == cs && b.1 == heap)
+                .map_or(total.saturating_sub(heap) / cs, |b| b.2)
+                .min(total.saturating_sub(heap) / cs);
+            let geo = Geo { cluster_size: cs, heap_offset: heap, cluster_count: count };
+            let end = heap.saturating_add(count.saturating_mul(cs));
+            // Pastas desta geometria: no FAT, as que batem com o próprio número; no exFAT, as da região.
+            let mine: Vec<u64> = hs
+                .iter()
+                .copied()
+                .filter(|&h| !claimed.contains(&h) && h >= heap && h < end)
+                .filter(|&h| exfat || fat_info.get(&h).is_some_and(|&(me, _)| geo.cluster_offset(me) == Some(h)))
+                .collect();
+            if mine.len() < 2 && !boots.iter().any(|b| b.0 == cs && b.1 == heap) || mine.is_empty() {
+                continue;
+            }
+            claimed.extend(mine.iter().copied());
+            taken += 1;
+            let alloc = Alloc { fat: Vec::new(), exfat, bits: 32, bitmap: None, old: Some((geo, used.to_vec())) };
+            let fsname: &'static str = if exfat { "exfat" } else { "fat" };
+            let mut ctx = Ctx { src, geo, alloc, res: ScanResult::default(), fsname, visited_dirs: HashSet::new() };
+            let root_name = if exfat { "[exFAT anterior]" } else { "[FAT anterior]" };
+            let Some(root_id) = ctx.push(dir_entry(root_name, None, Origin::Deleted, fsname)) else { continue };
+            let to_cluster = |h: u64| (h - heap) / cs + 2;
+            if exfat {
+                rebuild_exfat_tree(&mut ctx, &mine, &to_cluster, root_id);
+            } else {
+                let mut by_cluster: Vec<(u64, u64)> = mine.iter().filter_map(|h| fat_info.get(h).copied()).collect();
+                by_cluster.sort_unstable();
+                let selves: HashSet<u64> = by_cluster.iter().map(|x| x.0).collect();
+                // Primeiro as pastas cuja pai sumiu (estavam na raiz, que a formatação zera);
+                // depois as que sobraram sem ligação.
+                let (tops, rest): (Vec<_>, Vec<_>) = by_cluster.iter().partition(|(me, p)| *p == 0 || *p == *me || !selves.contains(p));
+                for (me, _) in tops.into_iter().chain(rest) {
+                    if ctx.visited_dirs.contains(&me) {
+                        continue;
+                    }
+                    let Some(id) = ctx.push(dir_entry(&format!("pasta sem nome (cluster {me})"), Some(root_id), Origin::Orphan, fsname))
+                    else {
+                        break;
+                    };
+                    walk_fat_dir(&mut ctx, me, id, true, 1);
+                }
+            }
+            prune_empty_dirs(&mut ctx.res);
+            if ctx.res.entries.iter().any(|e| !e.is_dir) {
+                out.push((root_name.to_string(), ctx.res));
+            }
+        }
+    }
+    out
+}
+
+fn rebuild_exfat_tree(ctx: &mut Ctx<'_>, hits: &[u64], to_cluster: &dyn Fn(u64) -> u64, root_id: usize) {
+    let cs = ctx.geo.cluster_size;
+    let mut clusters: Vec<u64> = hits.iter().map(|&h| to_cluster(h)).collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    // Clusters cobertos por pastas citadas por outras pastas (a própria pasta e as continuações).
+    let mut covered: HashSet<u64> = HashSet::new();
+    for &c in &clusters {
+        let Some(data) = ctx.geo.cluster_offset(c).and_then(|o| read_bytes(ctx.src, o, cs)) else { continue };
+        let mut k = 0usize;
+        while let Some(rest) = data.get(k..) {
+            if rest.len() < 64 {
+                break;
+            }
+            match exfat_set(rest) {
+                Some((is_dir, first, size, _, n)) => {
+                    if is_dir && first >= 2 {
+                        let span = size.div_ceil(cs).clamp(1, 4096);
+                        for i in 0..span {
+                            covered.insert(first.saturating_add(i));
+                        }
+                    }
+                    k = k.saturating_add(n.saturating_mul(32));
+                }
+                None => k = k.saturating_add(32),
+            }
+        }
+    }
+    for c in clusters.into_iter().filter(|c| !covered.contains(c)) {
+        if ctx.visited_dirs.contains(&c) {
+            continue;
+        }
+        let Some(id) = ctx.push(dir_entry(&format!("pasta sem nome (cluster {c})"), Some(root_id), Origin::Orphan, "exfat")) else {
+            break;
+        };
+        walk_exfat_dir(ctx, c, Some((cs, true)), id, true, 1);
+    }
+}
+
+/// Remove pastas que ficaram sem nenhum arquivo dentro (lixo de reconstrução),
+/// renumerando as entradas.
+fn prune_empty_dirs(res: &mut ScanResult) {
+    let n = res.entries.len();
+    let mut keep = vec![false; n];
+    for e in res.entries.iter().filter(|e| !e.is_dir) {
+        let mut cur = Some(e.id);
+        let mut steps = 0;
+        while let Some(i) = cur {
+            match keep.get_mut(i) {
+                Some(k) if !*k => *k = true,
+                _ => break,
+            }
+            cur = res.entries.get(i).and_then(|x| x.parent);
+            steps += 1;
+            if steps > n {
+                break;
+            }
+        }
+    }
+    if let Some(k) = keep.first_mut() {
+        *k = true; // a raiz fica
+    }
+    let mut map = vec![usize::MAX; n];
+    let mut kept = Vec::new();
+    for (i, e) in std::mem::take(&mut res.entries).into_iter().enumerate() {
+        if keep.get(i).copied().unwrap_or(false) {
+            if let Some(m) = map.get_mut(i) {
+                *m = kept.len();
+            }
+            kept.push(e);
+        }
+    }
+    for (i, e) in kept.iter_mut().enumerate() {
+        e.id = i;
+        e.parent = e.parent.and_then(|p| map.get(p).copied()).filter(|&p| p != usize::MAX);
+    }
+    res.entries = kept;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,5 +1124,63 @@ mod tests {
     fn lfn_checksum_known() {
         // "README  TXT"
         assert_eq!(lfn_checksum(b"README  TXT"), 0x73);
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn finds_fat_dir_starts_and_rejects_noise() {
+        let mut buf = vec![0u8; 4096];
+        buf[1024..1035].copy_from_slice(b".          ");
+        buf[1024 + 11] = 0x10;
+        buf[1024 + 26] = 7; // próprio cluster = 7
+        buf[1056..1067].copy_from_slice(b"..         ");
+        buf[1056 + 11] = 0x10;
+        buf[2048..2059].copy_from_slice(b".          "); // sem ".." logo depois
+        buf[2048 + 11] = 0x10;
+        let mut out = Vec::new();
+        find_dirs(&buf, 1 << 20, &mut out);
+        assert_eq!(out, vec![((1 << 20) + 1024, false)]);
+        assert_eq!(fat_dot(&buf[1024..]), Some((7, 0)));
+        // Base desalinhada: só posições múltiplas de 512 contam.
+        let mut out = Vec::new();
+        find_dirs(&buf[24..], 1000, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn exfat_set_needs_valid_checksum() {
+        let mut set = [[0u8; 32]; 3];
+        set[0][0] = 0x85;
+        set[0][1] = 2;
+        set[0][4] = 0x10; // pasta
+        set[1][0] = 0xC0;
+        set[1][3] = 1;
+        set[1][20] = 9; // 1º cluster
+        set[2][0] = 0xC1;
+        set[2][2] = b'a';
+        let sum = entry_set_checksum(&set, false).to_le_bytes();
+        set[0][2] = sum[0];
+        set[0][3] = sum[1];
+        let flat: Vec<u8> = set.iter().flatten().copied().chain([0u8; 32]).collect();
+        assert_eq!(exfat_set(&flat).map(|x| (x.0, x.1, x.4)), Some((true, 9, 3)));
+        let mut bad = flat.clone();
+        if let Some(b) = bad.get_mut(66) {
+            *b = b'b';
+        }
+        assert!(exfat_set(&bad).is_none());
+    }
+
+    #[test]
+    fn prune_keeps_only_paths_to_files() {
+        let mut res = ScanResult::default();
+        for (i, (parent, dir)) in [(None, true), (Some(0), true), (Some(0), true), (Some(2), false)].into_iter().enumerate() {
+            let mut e = dir_entry(&format!("e{i}"), parent, Origin::Deleted, "fat");
+            e.id = i;
+            e.is_dir = dir;
+            res.entries.push(e);
+        }
+        prune_empty_dirs(&mut res);
+        let names: Vec<(&str, Option<usize>)> = res.entries.iter().map(|e| (e.name.as_str(), e.parent)).collect();
+        assert_eq!(names, vec![("e0", None), ("e2", Some(0)), ("e3", Some(1))]);
     }
 }

@@ -183,3 +183,30 @@ Escopo: `rk-core` (modelo e exportação), `rk-part` (MBR/EBR/GPT), `rk-fs` (NTF
 - Sessões salvas passam a usar a extensão `.mrsession`.
 - Ícones gerados a partir da arte da marca (só o escudo, legível em 16–32 px). A tela "Sobre" usa a arte completa como marca d'água, carregada do próprio pacote (`img-src 'self'`, sem mudança na CSP). A única permissão nova da janela é `core:app:allow-version`, só leitura da versão.
 - Licença alinhada ao repositório: MIT.
+
+## Formatação rápida (2026-12-14)
+
+O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura profunda
+(`ntfs::find_records`, `fat::find_dirs`, gancho `rk_carve::carve_visit`) e a remontagem
+(`ntfs::rebuild`, `fat::rebuild`), ligadas a `rk_engine::run_scan`.
+
+- **Somente leitura:** tudo passa por `BlockSource` (sem escrita). `check_readonly`
+  e `measure_formatted.sh` conferem por SHA-256 que as imagens não mudam.
+- **Dados hostis:** os registros e as entradas vêm do disco e podem ser forjados. Os
+  analisadores são os mesmos já endurecidos (fixup, limites, aritmética verificada). O
+  fuzz (`fuzz_images.rs`) passou a corromper também imagens formatadas e a rodar as duas
+  remontagens: nenhum pânico, nenhum laço.
+- **Memória e tempo limitados:** no máximo 2 milhões de registros e 1 milhão de pastas
+  candidatas (`MAX_HITS`, `MAX_DIR_HITS`). Também há teto para a votação de geometria
+  (256 × 1024 pares por tamanho de cluster) e para o número de volumes anteriores (8 por
+  tipo). Os candidatos ficam na sessão salva, para a retomada.
+- **Sem falso "volume anterior":** são ignorados os registros nas $MFT/$MFTMirr atuais e
+  dentro de arquivos vivos. Também são ignoradas as pastas que a varredura normal já
+  percorre, inclusive as excluídas. Nenhuma das imagens sem formatação gerou volume
+  anterior.
+- **Confiança honesta:** tudo o que vem de um volume anterior é marcado como perdido, nunca
+  como vivo. O que cai em clusters ocupados hoje recebe confiança baixa. O que já estava
+  excluído antes da formatação recebe no máximo confiança média.
+- **Limite conhecido:** a coleta aproveita a leitura do carving. Por isso não vê os trechos
+  que o carving pula, como o miolo de um arquivo grande achado por assinatura. Um registro
+  antigo dentro desse trecho não é usado.

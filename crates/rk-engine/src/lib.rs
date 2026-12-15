@@ -37,6 +37,10 @@ pub struct VolumeScan {
     pub len: u64,
     pub fs: String,
     pub result: Option<ScanResult>,
+    /// Árvore remontada de um sistema de arquivos anterior (formatado), achada na
+    /// varredura profunda; refeita a cada varredura profunda concluída.
+    #[serde(default)]
+    pub rebuilt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +48,12 @@ pub struct CarveState {
     pub result: ScanResult,
     pub next_offset: u64,
     pub done: bool,
+    /// Offsets de registros da MFT vistos até aqui (para a retomada).
+    #[serde(default)]
+    pub mft_hits: Vec<u64>,
+    /// Começos de pastas FAT (false) / exFAT (true) vistos até aqui.
+    #[serde(default)]
+    pub dir_hits: Vec<(u64, bool)>,
 }
 
 /// Tudo o que é preciso para reabrir uma varredura depois.
@@ -275,14 +285,21 @@ impl Engine {
         let table = rk_part::read_table(src.as_ref());
         let mut volumes = Vec::new();
         if table.partitions.is_empty() {
-            volumes.push(VolumeScan { label: "Volume inteiro".into(), start: 0, len: src.len_bytes(), fs: String::new(), result: None });
+            volumes.push(VolumeScan {
+                label: "Volume inteiro".into(),
+                start: 0,
+                len: src.len_bytes(),
+                fs: String::new(),
+                result: None,
+                rebuilt: false,
+            });
         }
         for p in &table.partitions {
             let label = match &p.name {
                 Some(n) => format!("Partição {} — {n} ({})", p.number, p.type_desc),
                 None => format!("Partição {} ({})", p.number, p.type_desc),
             };
-            volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None });
+            volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None, rebuilt: false });
         }
         let session = Session {
             version: SESSION_VERSION,
@@ -674,43 +691,164 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
             };
             let opts = rk_carve::CarveOptions { start, skip, volume_starts, ..Default::default() };
             let mut last_emit = std::time::Instant::now();
-            let res = rk_carve::carve(src.as_ref(), &opts, |done, total| {
-                loop {
-                    match engine.control.load(Ordering::SeqCst) {
-                        STOP => return false,
-                        PAUSE => {
-                            emit(json!({ "event": "paused", "done": done, "total": total }));
-                            std::thread::sleep(std::time::Duration::from_millis(300));
+            let mut mft_hits: Vec<u64> = Vec::new();
+            let mut dir_hits: Vec<(u64, bool)> = Vec::new();
+            let res = rk_carve::carve_visit(
+                src.as_ref(),
+                &opts,
+                |done, total| {
+                    loop {
+                        match engine.control.load(Ordering::SeqCst) {
+                            STOP => return false,
+                            PAUSE => {
+                                emit(json!({ "event": "paused", "done": done, "total": total }));
+                                std::thread::sleep(std::time::Duration::from_millis(300));
+                            }
+                            _ => break,
                         }
-                        _ => break,
                     }
-                }
-                if last_emit.elapsed().as_millis() > 300 {
-                    emit(json!({ "event": "progress", "phase": "deep", "done": done, "total": total }));
-                    last_emit = std::time::Instant::now();
-                }
-                true
-            });
+                    if last_emit.elapsed().as_millis() > 300 {
+                        emit(json!({ "event": "progress", "phase": "deep", "done": done, "total": total }));
+                        last_emit = std::time::Instant::now();
+                    }
+                    true
+                },
+                &mut |pos, buf| {
+                    rk_fs::ntfs::find_records(buf, pos, &mut mft_hits);
+                    rk_fs::fat::find_dirs(buf, pos, &mut dir_hits);
+                },
+            );
             let mut st = engine.lock();
             if let Some(s) = st.session.as_mut() {
                 let next = res.stopped_at.unwrap_or(s.source_len);
                 let done = res.stopped_at.is_none();
                 // Junta com o que já tinha sido achado antes de uma pausa/retomada.
-                let merged = match s.carve.take() {
+                let (merged, mut hits, mut dirs) = match s.carve.take() {
                     Some(mut prev) => {
                         merge_carve(&mut prev.result, res);
-                        prev.result
+                        (prev.result, prev.mft_hits, prev.dir_hits)
                     }
-                    None => res,
+                    None => (res, Vec::new(), Vec::new()),
                 };
-                s.carve = Some(CarveState { result: merged, next_offset: next, done });
+                hits.extend(mft_hits);
+                hits.truncate(rk_fs::ntfs::MAX_HITS);
+                dirs.extend(dir_hits);
+                dirs.truncate(rk_fs::fat::MAX_DIR_HITS);
+                s.carve = Some(CarveState { result: merged, next_offset: next, done, mft_hits: hits, dir_hits: dirs });
             }
+            drop(st);
+            rebuild_formatted(engine, &src, emit);
         }
     }
     engine.lock().scanning = false;
     let stopped = engine.control.load(Ordering::SeqCst) == STOP;
     engine.control.store(RUN, Ordering::SeqCst);
     emit(json!({ "event": "scan_done", "stopped": stopped }));
+}
+
+/// (início, tamanho, sistema de arquivos, faixas dos arquivos vivos) de um volume.
+type VolInfo = (u64, u64, String, Vec<(u64, u64)>);
+
+/// Com a varredura profunda concluída, remonta as pastas de sistemas de arquivos
+/// anteriores (formatação rápida) a partir dos registros achados no caminho.
+fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>, emit: &dyn Fn(Value)) {
+    let (hits, dir_hits, vols) = {
+        let st = engine.lock();
+        let Some(s) = st.session.as_ref() else { return };
+        let Some(c) = s.carve.as_ref().filter(|c| c.done) else { return };
+        let vols: Vec<VolInfo> = s.volumes.iter().filter(|v| !v.rebuilt).map(|v| (v.start, v.len, v.fs.clone(), live_ranges(v))).collect();
+        (c.mft_hits.clone(), c.dir_hits.clone(), vols)
+    };
+    emit(json!({ "event": "progress", "phase": "rebuild" }));
+    // Já mostrado pela varredura normal: MFTs atuais e arquivos vivos.
+    let mut exclude = Vec::new();
+    // Ocupado hoje: arquivos vivos e tudo o que o $Bitmap / a FAT marcam.
+    let mut used = Vec::new();
+    // Geometria dos volumes FAT/exFAT atuais (absoluta).
+    let mut boots = Vec::new();
+    let mut known_dirs = std::collections::HashSet::new();
+    for (start, len, fs, live) in &vols {
+        let shift = |r: &[(u64, u64)], out: &mut Vec<(u64, u64)>| {
+            out.extend(r.iter().filter_map(|&(a, b)| Some((start.checked_add(a)?, start.checked_add(b)?))));
+        };
+        shift(live, &mut exclude);
+        shift(live, &mut used);
+        let Some(sub) = SubSource::new(Arc::clone(src), *start, *len) else { continue };
+        if fs == rk_fs::FsKind::Ntfs.label() {
+            shift(&rk_fs::ntfs::mft_ranges(&sub), &mut exclude);
+            if let Some(a) = rk_fs::ntfs::allocated_ranges(&sub) {
+                shift(&a, &mut used);
+            }
+        } else if let Some(a) = rk_fs::fat::allocated_ranges(&sub) {
+            shift(&a, &mut used);
+            known_dirs.extend(rk_fs::fat::known_dir_offsets(&sub).into_iter().filter_map(|o| start.checked_add(o)));
+            let mut b0 = vec![0u8; 512];
+            if sub.read_exact_at(0, &mut b0).is_ok() {
+                if let Some((cs, heap, count, ex)) = rk_fs::fat::boot_geometry(&b0) {
+                    boots.push((cs, start.saturating_add(heap), count, ex));
+                }
+            }
+        }
+    }
+    let exclude = rk_carve::merge_ranges(exclude);
+    let used = rk_carve::merge_ranges(used);
+    let in_use = |off: u64, len: u64| {
+        let end = off.checked_add(len)?;
+        let i = used.partition_point(|&(_, b)| b <= off);
+        Some(used.get(i).is_some_and(|&(a, _)| a < end))
+    };
+    let known: Vec<(u64, u64)> = vols.iter().map(|v| (v.0, v.1)).collect();
+    let found = rk_fs::ntfs::rebuild(src.as_ref(), &hits, &known, &exclude, &in_use);
+    let fat_found = rk_fs::fat::rebuild(src.as_ref(), &dir_hits, &boots, &exclude, &used, &known_dirs);
+    let mut st = engine.lock();
+    let Some(s) = st.session.as_mut() else { return };
+    s.volumes.retain(|v| !v.rebuilt);
+    for r in found {
+        s.volumes.push(VolumeScan {
+            label: format!("NTFS anterior à formatação (início em {})", human_offset(r.start)),
+            start: r.start,
+            len: r.len,
+            fs: rk_fs::FsKind::Ntfs.label().into(),
+            result: Some(r.result),
+            rebuilt: true,
+        });
+    }
+    for (name, result) in fat_found {
+        let fs = if name.starts_with("[exFAT") { rk_fs::FsKind::Exfat.label() } else { "FAT" };
+        s.volumes.push(VolumeScan {
+            label: format!("{fs} anterior à formatação"),
+            start: 0,
+            len: src.len_bytes(),
+            fs: fs.into(),
+            result: Some(result),
+            rebuilt: true,
+        });
+    }
+}
+
+/// Faixas (relativas ao volume) dos arquivos vivos de um volume já varrido.
+fn live_ranges(v: &VolumeScan) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let Some(r) = &v.result else { return out };
+    for e in r.entries.iter().filter(|e| e.origin == Origin::Live) {
+        if let rk_core::Content::Runs(runs) = &e.content {
+            for run in runs {
+                if let rk_core::Run::Data { offset, len } = run {
+                    out.push((*offset, offset.saturating_add(*len)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn human_offset(b: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    if b.is_multiple_of(MIB) {
+        format!("{} MiB", b / MIB)
+    } else {
+        format!("byte {b}")
+    }
 }
 
 /// Acrescenta os arquivos de `add` (de uma retomada) ao resultado anterior,

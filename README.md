@@ -16,6 +16,8 @@ cargo test --workspace
 ./testdata/measure_recovery.sh     # taxa de recuperação dos excluídos (hash idêntico)
 ./testdata/measure_carving.sh      # taxa de acerto e falsos positivos do carving
 ./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
+./testdata/gen_formatted.sh        # cópias formatadas (NTFS/FAT32/exFAT, mesmo FS e FS diferente)
+./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash após a formatação
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -46,9 +48,31 @@ rk partitions <fonte>                         # tabela MBR/GPT
 rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT32, exFAT)
 rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
 rk carve <fonte> [--out <pasta>]              # busca por assinatura
+rk deep <fonte> [--out <pasta>]               # varredura completa do app: excluídos, formatados e assinaturas
 ```
 
 Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
+
+## Formatação rápida
+
+A varredura profunda lê o disco inteiro uma vez. Na mesma leitura ela guarda os registros
+`FILE` do NTFS e os começos de pasta FAT (`.` e `..`) e exFAT (conjuntos de entradas com
+checksum) que estão fora das estruturas atuais. No fim, remonta a árvore antiga e a mostra
+como um volume à parte: "NTFS anterior à formatação" ou "FAT/exFAT anterior à formatação".
+A geometria antiga (tamanho do cluster e início dos dados) vem do setor de boot atual ou da
+cópia dele. Se a formatação trocou essa geometria, ela é deduzida dos próprios registros e
+pastas. Arquivos cujos clusters caíram em área usada pelo sistema novo ficam com confiança
+baixa.
+
+| Cenário (`measure_formatted.sh`) | Nome + SHA-256 |
+|---|---|
+| NTFS → NTFS, NTFS → exFAT | 15/15 |
+| FAT32 → FAT32, FAT32 → exFAT | 15/15 |
+| exFAT → exFAT, exFAT → FAT32 | 15/15 |
+| NTFS → FAT32 | 0/15: a FAT nova sobrescreve a MFT inteira; sobra o carving |
+
+Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
+zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
 
 ## Estrutura
 
