@@ -210,3 +210,15 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - **Limite conhecido:** a coleta aproveita a leitura do carving. Por isso não vê os trechos
   que o carving pula, como o miolo de um arquivo grande achado por assinatura. Um registro
   antigo dentro desse trecho não é usado.
+
+## Partições perdidas (2026-12-14)
+
+- `rk_fs::find_volumes` olha só os bytes já lidos pela varredura profunda. `lost_volumes`
+  confirma cada candidato relendo o setor (somente leitura) e limita o total: até 100 mil
+  candidatos e 64 volumes aceitos.
+- Um boot forjado não leva a leituras fora do disco: o tamanho declarado é limitado ao fim
+  da fonte, e `SubSource` recusa janelas inválidas. A análise depois é a mesma, já
+  endurecida e coberta pelo fuzz, que agora inclui `lost_gpt.img` e as duas funções novas.
+- Sem volume falso: as cópias de segurança do boot e o que está dentro de volumes
+  reconhecidos são descartados. Nenhuma das 24 imagens de teste normais gerou partição
+  perdida.

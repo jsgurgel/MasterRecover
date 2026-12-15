@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Mede a recuperação após formatação rápida (imagens de gen_formatted.sh): quantos
+# Mede a recuperação após formatação rápida (gen_formatted.sh) e com a tabela de
+# partições apagada (gen_lostparts.sh): quantos
 # arquivos do corpus voltam com o NOME e o conteúdo (SHA-256) idênticos.
 # Por assinatura o nome se perde; aqui só conta quem volta com o nome certo.
 set -euo pipefail
 cd "$(dirname "$0")"
 RK="${RK:-../target/debug/rk}"
 status=0
-for img in out/fmt_*.img; do
+for img in out/fmt_*.img out/lost_*.img; do
+  [[ -f "$img" ]] || continue
   dest=$(mktemp -d)
   before=$(sha256sum "$img" | cut -d' ' -f1)
   "$RK" deep "$img" --out "$dest" >/dev/null 2>&1 || true

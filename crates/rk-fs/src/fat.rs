@@ -517,6 +517,12 @@ fn parse_fat1x(b: &[u8]) -> Option<Bpb1x> {
     Some(Bpb1x { bps, spc, reserved, nfats, root_entries, fatsz, total, bits })
 }
 
+/// Tamanho em bytes de um FAT12/16 pelo setor de boot.
+pub fn fat1x_len(b: &[u8]) -> Option<u64> {
+    let p = parse_fat1x(b)?;
+    p.total.checked_mul(p.bps)
+}
+
 /// `Some(12)` ou `Some(16)` se o setor 0 for um FAT12/16 coerente.
 pub fn fat1x_kind(b: &[u8]) -> Option<u8> {
     parse_fat1x(b).map(|p| p.bits)

@@ -394,15 +394,29 @@ fn deep(source: &std::path::Path, out: Option<&std::path::Path>) -> Result<(), B
             println!("  aviso: {}", w.as_str().unwrap_or(""));
         }
     }
+    // Volumes de partições perdidas: tudo neles está perdido, inclusive o que lá era "vivo".
+    let lost: Vec<String> = status
+        .get("volumes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, v)| field(v, "lost").as_bool() == Some(true))
+        .map(|(i, _)| format!("v{i}:"))
+        .collect();
     let mut ids = Vec::new();
     let mut offset = 0u64;
     loop {
-        let page = check(engine.handle(&json!({ "cmd": "query", "deleted": true, "offset": offset, "limit": 2000 })))?;
+        let page = check(engine.handle(&json!({ "cmd": "query", "offset": offset, "limit": 2000 })))?;
         let items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         if items.is_empty() {
             break;
         }
         for it in &items {
+            let id = field(it, "id").as_str().unwrap_or("");
+            if field(it, "origin").as_str() == Some("live") && !lost.iter().any(|p| id.starts_with(p.as_str())) {
+                continue;
+            }
             println!(
                 "  {:<26} {:>10}  {}",
                 field(it, "confidence").as_str().unwrap_or(""),

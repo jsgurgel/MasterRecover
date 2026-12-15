@@ -91,6 +91,7 @@ fn mutated_images_never_panic_or_hang() {
         "fmt_fat32_fat32.img",
         "fmt_exfat_exfat.img",
         "fmt_fat32_exfat.img",
+        "lost_gpt.img",
     ] {
         let p = dir.join(name);
         let Ok(data) = std::fs::read(&p) else {
@@ -145,6 +146,15 @@ fn mutated_images_never_panic_or_hang() {
                     for e in r.entries.iter().take(200) {
                         let _ = rk_core::read_to_vec(&src, e, 1 << 20);
                     }
+                }
+            }
+            // Partições perdidas: inícios de volume nos primeiros MiB, com bytes corrompidos.
+            if it % 10 == 0 {
+                let mut buf = vec![0u8; hot as usize];
+                if let Ok(n) = src.read_at(0, &mut buf) {
+                    let mut vols = Vec::new();
+                    rk_fs::find_volumes(&buf[..n], 0, &mut vols);
+                    let _ = rk_fs::lost_volumes(&src, &vols, &[]);
                 }
             }
             // Carving do ext2 (64 MiB) custa ~1 s: uma em cada 5 iterações basta.

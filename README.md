@@ -17,7 +17,8 @@ cargo test --workspace
 ./testdata/measure_carving.sh      # taxa de acerto e falsos positivos do carving
 ./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
 ./testdata/gen_formatted.sh        # cópias formatadas (NTFS/FAT32/exFAT, mesmo FS e FS diferente)
-./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash após a formatação
+./testdata/gen_lostparts.sh        # disco com 4 partições e a tabela de partições apagada
+./testdata/measure_formatted.sh    # quantos arquivos voltam com nome e hash (formatados e partições perdidas)
 ```
 
 Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
@@ -73,6 +74,16 @@ baixa.
 
 Pastas que ficavam na raiz aparecem como "pasta sem nome (cluster N)", porque a formatação
 zera a raiz. Os arquivos e subpastas dentro delas mantêm os nomes.
+
+## Partições perdidas
+
+Com a tabela de partições apagada ou corrompida, a varredura profunda procura inícios de
+volume em cada setor: boot NTFS, FAT12/16/32 e exFAT, e superbloco primário do ext2/3/4.
+Cada volume achado fora dos volumes já reconhecidos é analisado como uma partição comum e
+aparece como "Partição perdida (início em N MiB)". Ficam de fora as cópias de segurança do
+boot (no fim do NTFS e no setor 6 do FAT32) e volumes dentro de outros, como uma imagem de
+disco guardada num arquivo. No teste (`gen_lostparts.sh`, GPT com NTFS, FAT32, exFAT e ext4
+e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 
 ## Estrutura
 

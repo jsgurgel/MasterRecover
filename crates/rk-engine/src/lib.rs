@@ -41,6 +41,9 @@ pub struct VolumeScan {
     /// varredura profunda; refeita a cada varredura profunda concluída.
     #[serde(default)]
     pub rebuilt: bool,
+    /// Volume achado fora da tabela de partições (também refeito a cada varredura).
+    #[serde(default)]
+    pub lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +57,9 @@ pub struct CarveState {
     /// Começos de pastas FAT (false) / exFAT (true) vistos até aqui.
     #[serde(default)]
     pub dir_hits: Vec<(u64, bool)>,
+    /// Inícios de volume (boot/superbloco) vistos até aqui.
+    #[serde(default)]
+    pub vol_hits: Vec<u64>,
 }
 
 /// Tudo o que é preciso para reabrir uma varredura depois.
@@ -292,6 +298,7 @@ impl Engine {
                 fs: String::new(),
                 result: None,
                 rebuilt: false,
+                lost: false,
             });
         }
         for p in &table.partitions {
@@ -299,7 +306,7 @@ impl Engine {
                 Some(n) => format!("Partição {} — {n} ({})", p.number, p.type_desc),
                 None => format!("Partição {} ({})", p.number, p.type_desc),
             };
-            volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None, rebuilt: false });
+            volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None, rebuilt: false, lost: false });
         }
         let session = Session {
             version: SESSION_VERSION,
@@ -351,6 +358,7 @@ impl Engine {
             "ok": true, "open": true, "scanning": st.scanning, "total": total, "deleted": deleted,
             "categories": counts,
             "volumes": s.volumes.iter().map(|v| json!({ "label": v.label, "fs": v.fs, "scanned": v.result.is_some(),
+                "rebuilt": v.rebuilt, "lost": v.lost,
                 "warnings": v.result.as_ref().map(|r| r.warnings.clone()).unwrap_or_default() })).collect::<Vec<_>>(),
             "carve": s.carve.as_ref().map(|c| json!({ "done": c.done, "next_offset": c.next_offset, "len": s.source_len })),
         })
@@ -693,6 +701,7 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
             let mut last_emit = std::time::Instant::now();
             let mut mft_hits: Vec<u64> = Vec::new();
             let mut dir_hits: Vec<(u64, bool)> = Vec::new();
+            let mut vol_hits: Vec<u64> = Vec::new();
             let res = rk_carve::carve_visit(
                 src.as_ref(),
                 &opts,
@@ -716,6 +725,7 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
                 &mut |pos, buf| {
                     rk_fs::ntfs::find_records(buf, pos, &mut mft_hits);
                     rk_fs::fat::find_dirs(buf, pos, &mut dir_hits);
+                    rk_fs::find_volumes(buf, pos, &mut vol_hits);
                 },
             );
             let mut st = engine.lock();
@@ -723,21 +733,24 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
                 let next = res.stopped_at.unwrap_or(s.source_len);
                 let done = res.stopped_at.is_none();
                 // Junta com o que já tinha sido achado antes de uma pausa/retomada.
-                let (merged, mut hits, mut dirs) = match s.carve.take() {
+                let (merged, mut hits, mut dirs, mut vols) = match s.carve.take() {
                     Some(mut prev) => {
                         merge_carve(&mut prev.result, res);
-                        (prev.result, prev.mft_hits, prev.dir_hits)
+                        (prev.result, prev.mft_hits, prev.dir_hits, prev.vol_hits)
                     }
-                    None => (res, Vec::new(), Vec::new()),
+                    None => (res, Vec::new(), Vec::new(), Vec::new()),
                 };
+                vols.extend(vol_hits);
                 hits.extend(mft_hits);
                 hits.truncate(rk_fs::ntfs::MAX_HITS);
                 dirs.extend(dir_hits);
                 dirs.truncate(rk_fs::fat::MAX_DIR_HITS);
-                s.carve = Some(CarveState { result: merged, next_offset: next, done, mft_hits: hits, dir_hits: dirs });
+                s.carve = Some(CarveState { result: merged, next_offset: next, done, mft_hits: hits, dir_hits: dirs, vol_hits: vols });
             }
             drop(st);
-            rebuild_formatted(engine, &src, emit);
+            emit(json!({ "event": "progress", "phase": "rebuild" }));
+            find_lost_volumes(engine, &src);
+            rebuild_formatted(engine, &src);
         }
     }
     engine.lock().scanning = false;
@@ -746,20 +759,56 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
     emit(json!({ "event": "scan_done", "stopped": stopped }));
 }
 
+/// Volumes fora da tabela de partições (tabela apagada ou corrompida): cada início
+/// de volume achado na varredura profunda que não pertence a um volume reconhecido
+/// vira um volume a mais, analisado como os outros.
+fn find_lost_volumes(engine: &Engine, src: &Arc<dyn BlockSource>) {
+    let (hits, known) = {
+        let mut st = engine.lock();
+        let Some(s) = st.session.as_mut() else { return };
+        s.volumes.retain(|v| !v.rebuilt);
+        let Some(c) = s.carve.as_ref().filter(|c| c.done) else { return };
+        let unknown = rk_fs::FsKind::Unknown.label();
+        let known: Vec<(u64, u64)> =
+            s.volumes.iter().filter(|v| v.result.is_some() && !v.fs.is_empty() && v.fs != unknown).map(|v| (v.start, v.len)).collect();
+        (c.vol_hits.clone(), known)
+    };
+    let lost = rk_fs::lost_volumes(src.as_ref(), &hits, &known);
+    let mut add = Vec::new();
+    for v in lost {
+        let Some(sub) = SubSource::new(Arc::clone(src), v.start, v.len) else { continue };
+        let (kind, res) = rk_fs::scan(&sub);
+        let Some(res) = res.filter(|r| r.entries.iter().any(|e| !e.is_dir)) else { continue };
+        add.push(VolumeScan {
+            label: format!("Partição perdida (início em {})", human_offset(v.start)),
+            start: v.start,
+            len: v.len,
+            fs: kind.label().into(),
+            result: Some(res),
+            rebuilt: true,
+            lost: true,
+        });
+    }
+    let mut st = engine.lock();
+    if let Some(s) = st.session.as_mut() {
+        s.volumes.extend(add);
+    }
+}
+
 /// (início, tamanho, sistema de arquivos, faixas dos arquivos vivos) de um volume.
 type VolInfo = (u64, u64, String, Vec<(u64, u64)>);
 
 /// Com a varredura profunda concluída, remonta as pastas de sistemas de arquivos
 /// anteriores (formatação rápida) a partir dos registros achados no caminho.
-fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>, emit: &dyn Fn(Value)) {
+fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>) {
     let (hits, dir_hits, vols) = {
         let st = engine.lock();
         let Some(s) = st.session.as_ref() else { return };
         let Some(c) = s.carve.as_ref().filter(|c| c.done) else { return };
-        let vols: Vec<VolInfo> = s.volumes.iter().filter(|v| !v.rebuilt).map(|v| (v.start, v.len, v.fs.clone(), live_ranges(v))).collect();
+        let vols: Vec<VolInfo> =
+            s.volumes.iter().filter(|v| !v.rebuilt || v.lost).map(|v| (v.start, v.len, v.fs.clone(), live_ranges(v))).collect();
         (c.mft_hits.clone(), c.dir_hits.clone(), vols)
     };
-    emit(json!({ "event": "progress", "phase": "rebuild" }));
     // Já mostrado pela varredura normal: MFTs atuais e arquivos vivos.
     let mut exclude = Vec::new();
     // Ocupado hoje: arquivos vivos e tudo o que o $Bitmap / a FAT marcam.
@@ -802,7 +851,7 @@ fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>, emit: &dyn Fn(
     let fat_found = rk_fs::fat::rebuild(src.as_ref(), &dir_hits, &boots, &exclude, &used, &known_dirs);
     let mut st = engine.lock();
     let Some(s) = st.session.as_mut() else { return };
-    s.volumes.retain(|v| !v.rebuilt);
+    s.volumes.retain(|v| !v.rebuilt || v.lost);
     for r in found {
         s.volumes.push(VolumeScan {
             label: format!("NTFS anterior à formatação (início em {})", human_offset(r.start)),
@@ -811,6 +860,7 @@ fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>, emit: &dyn Fn(
             fs: rk_fs::FsKind::Ntfs.label().into(),
             result: Some(r.result),
             rebuilt: true,
+            lost: false,
         });
     }
     for (name, result) in fat_found {
@@ -822,6 +872,7 @@ fn rebuild_formatted(engine: &Engine, src: &Arc<dyn BlockSource>, emit: &dyn Fn(
             fs: fs.into(),
             result: Some(result),
             rebuilt: true,
+            lost: false,
         });
     }
 }

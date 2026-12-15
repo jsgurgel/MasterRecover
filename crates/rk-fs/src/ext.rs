@@ -59,6 +59,16 @@ pub enum ExtVersion {
     Ext4,
 }
 
+/// Superbloco PRIMÁRIO (grupo 0) em `sb` (1024 bytes): tamanho do volume em bytes.
+/// As cópias de segurança (grupos > 0) são recusadas: não marcam o início do volume.
+pub fn primary_super_len(sb: &[u8]) -> Option<u64> {
+    let s = Super::parse(sb)?;
+    if u16_at(sb, 0x5A)? != 0 || s.inodes_count == 0 || s.first_data_block != u64::from(s.block_size == 1024) {
+        return None;
+    }
+    s.blocks_count.checked_mul(s.block_size)
+}
+
 /// Lê o superbloco; `None` se não for ext2/3/4.
 pub fn detect(src: &dyn BlockSource) -> Option<ExtVersion> {
     let sb = read(src, SB_OFF, 1024)?;
