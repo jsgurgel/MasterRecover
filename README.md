@@ -93,6 +93,15 @@ UTF-8 com BOM, como o Excel em pt-BR espera). Nomes vindos do disco são tratado
 hostis: no HTML todo texto é escapado e a página proíbe scripts (CSP); no CSV, células que
 começariam uma fórmula recebem um apóstrofo.
 
+## Busca
+
+A busca da lista procura no nome do arquivo e no caminho da pasta, sem diferenciar
+maiúsculas nem acentos (`ferias` acha "Férias"). Várias palavras precisam aparecer todas;
+`"trecho exato"` busca com espaço, `-palavra` exclui e `*` é curinga (`*.jpg`,
+`praia*2023`). Um índice em memória é montado na primeira busca: com 2 milhões de itens,
+cerca de 0,6 s para montar e de 10 a 150 ms por busca
+(`cargo run --release -p rk-core --example search_bench`).
+
 ## Pré-visualização
 
 Ao clicar num arquivo, o painel mostra imagens, texto, áudio e vídeo (MP3, WAV, OGG/Opus,

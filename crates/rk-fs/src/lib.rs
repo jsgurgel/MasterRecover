@@ -209,6 +209,7 @@ pub fn scan(src: &dyn BlockSource) -> (FsKind, Option<ScanResult>) {
                 entries: vec![],
                 warnings: vec![format!("erro interno no analisador {}: varredura interrompida (bug a reportar)", kind.label())],
                 stopped_at: None,
+                ..Default::default()
             }),
         ),
     }

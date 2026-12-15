@@ -316,3 +316,17 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - **Interface:** o texto é inserido com `textContent` (sem HTML). A mídia é tocada pelo
   `<audio>`/`<video>` do webview a partir de um blob. SVG é exibido só via `<img>`, onde
   scripts não rodam.
+
+## Busca por nome e pasta (2026-12-15)
+
+- Índice em memória (`rk-core/search.rs`) no lugar do FTS5/SQLite do guia, para não trazer
+  SQLite em C. Mesmo efeito: busca instantânea com 2 milhões de itens.
+- Nomes vindos do disco são só dados: normalizados (minúsculas, sem acento, caracteres de
+  controle viram espaço) e separados por `\n`, então uma ocorrência nunca atravessa dois
+  itens. Todo acesso ao buffer usa `get`. Ciclos de `parent` (estrutura corrompida) são
+  cortados como em `path_of`, com teste.
+- A consulta do usuário não vira expressão regular (sem ReDoS): são substrings com
+  `memmem` e um `*` que só exige ordem, com tempo linear.
+- O índice é refeito se a lista crescer e não é serializado (`serde(skip)`).
+- Conferido de ponta a ponta pelo helper em imagens NTFS, FAT32, exFAT, ext4 e de
+  carving, comparando com uma busca de referência em Python: resultado idêntico.

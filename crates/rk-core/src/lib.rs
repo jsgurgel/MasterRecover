@@ -10,6 +10,7 @@ pub mod imaging;
 pub mod model;
 pub mod office;
 pub mod report;
+pub mod search;
 pub mod subsource;
 
 pub use content::{copy_content, read_to_vec, ContentError};

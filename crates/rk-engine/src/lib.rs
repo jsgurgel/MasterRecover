@@ -185,21 +185,37 @@ pub struct Engine {
 
 /// Filtro da lista (busca por nome, categoria, só excluídos, estado mínimo), comum à
 /// consulta paginada e ao relatório.
-fn entry_filter(req: &Value) -> impl Fn(&Entry) -> bool {
-    let text = s_str(req, "text").unwrap_or("").to_lowercase();
-    let cat = s_str(req, "category").unwrap_or("").to_string();
-    let only_deleted = req.get("deleted").and_then(Value::as_bool).unwrap_or(false);
-    let min_conf = s_str(req, "min_confidence").unwrap_or("").to_string();
-    move |e: &Entry| {
-        !e.is_dir
-            && (!only_deleted || e.origin != Origin::Live)
-            && (cat.is_empty() || category(&e.name) == cat)
-            && (text.is_empty() || e.name.to_lowercase().contains(&text))
-            && match min_conf.as_str() {
-                "high" => e.confidence == rk_core::Confidence::High,
-                "medium" => e.confidence >= rk_core::Confidence::Medium,
-                _ => true,
-            }
+struct Filter {
+    text: rk_core::search::Query,
+    cat: String,
+    only_deleted: bool,
+    min_conf: String,
+}
+
+fn entry_filter(req: &Value) -> Filter {
+    Filter {
+        text: rk_core::search::Query::parse(s_str(req, "text").unwrap_or("")),
+        cat: s_str(req, "category").unwrap_or("").to_string(),
+        only_deleted: req.get("deleted").and_then(Value::as_bool).unwrap_or(false),
+        min_conf: s_str(req, "min_confidence").unwrap_or("").to_string(),
+    }
+}
+
+impl Filter {
+    /// Filtro para os itens de um resultado; a busca por texto usa o índice dele.
+    fn for_result<'a>(&'a self, res: &'a ScanResult) -> impl Fn(&Entry) -> bool + 'a {
+        let hits = (!self.text.is_empty()).then(|| res.search_index().search(&self.text));
+        move |e: &Entry| {
+            !e.is_dir
+                && (!self.only_deleted || e.origin != Origin::Live)
+                && (self.cat.is_empty() || category(&e.name) == self.cat)
+                && match self.min_conf.as_str() {
+                    "high" => e.confidence == rk_core::Confidence::High,
+                    "medium" => e.confidence >= rk_core::Confidence::Medium,
+                    _ => true,
+                }
+                && hits.as_ref().is_none_or(|h| h.get(e.id).copied().unwrap_or(false))
+        }
     }
 }
 
@@ -461,6 +477,7 @@ impl Engine {
         let mut total = 0usize;
         let mut items = Vec::new();
         let mut visit = |res: &ScanResult, mk: &dyn Fn(usize) -> Gid| {
+            let keep = keep.for_result(res);
             for e in res.entries.iter().filter(|e| keep(e)) {
                 if total >= offset && items.len() < limit {
                     items.push(row(mk(e.id), e, res.path_of(e.id).join("/")));
@@ -580,6 +597,7 @@ impl Engine {
         let keep = entry_filter(req);
         let mut rows = Vec::new();
         let mut add = |res: &ScanResult| {
+            let keep = keep.for_result(res);
             for e in res.entries.iter().filter(|e| keep(e)) {
                 rows.push(rk_core::report::Row {
                     path: res.path_of(e.id).join("/"),

@@ -71,6 +71,7 @@ fn hostile_names_stay_inside_destination() {
         ],
         warnings: vec![],
         stopped_at: None,
+        ..Default::default()
     };
     let rep = export(&Mem(vec![]), &info(), &res, &[2, 3, 4, 5, 6, 7], &dest).unwrap();
     assert_eq!(rep.failed.len(), 0, "{:?}", rep.failed);
@@ -109,6 +110,7 @@ fn symlinks_in_destination_are_not_followed() {
         ],
         warnings: vec![],
         stopped_at: None,
+        ..Default::default()
     };
     // Raiz "[NTFS]" real; depois "docs" dentro dela é criado normalmente (não é o link).
     let rep = export(&Mem(vec![]), &info(), &res, &[2, 3], &dest).unwrap();
@@ -135,7 +137,7 @@ fn file_without_content_is_a_failure_not_an_empty_file() {
     let mut gone = entry(1, Some(0), "sumiu.docx", false);
     gone.content = Content::None;
     gone.size = 1234;
-    let res = ScanResult { entries: vec![entry(0, None, "raiz", true), gone], warnings: vec![], stopped_at: None };
+    let res = ScanResult { entries: vec![entry(0, None, "raiz", true), gone], warnings: vec![], stopped_at: None, ..Default::default() };
     let rep = export(&Mem(vec![]), &info(), &res, &[1], &base).unwrap();
     assert_eq!(rep.exported.len(), 0);
     assert_eq!(rep.failed.len(), 1);

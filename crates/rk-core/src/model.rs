@@ -100,9 +100,17 @@ pub struct ScanResult {
     /// Se a varredura foi interrompida, onde parou (para retomar).
     #[serde(default)]
     pub stopped_at: Option<u64>,
+    /// Índice da busca por nome, montado na primeira busca.
+    #[serde(skip)]
+    pub search: crate::search::Cache,
 }
 
 impl ScanResult {
+    /// Índice de busca atualizado (refeito se a lista cresceu).
+    pub fn search_index(&self) -> std::sync::Arc<crate::search::Index> {
+        self.search.get(self)
+    }
+
     /// Caminho virtual (nomes saneados) de uma entrada, com proteção contra ciclos.
     pub fn path_of(&self, id: usize) -> Vec<String> {
         let mut parts = Vec::new();
