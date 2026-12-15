@@ -1,0 +1,28 @@
+[package]
+name = "rk-engine"
+description = "Sessão, protocolo e helper (processo de leitura de disco) do MasterRecover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rk-helper"
+path = "src/bin/rk-helper.rs"
+
+[dependencies]
+rk-block = { path = "../rk-block" }
+rk-core = { path = "../rk-core" }
+rk-part = { path = "../rk-part" }
+rk-fs = { path = "../rk-fs" }
+rk-carve = { path = "../rk-carve" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

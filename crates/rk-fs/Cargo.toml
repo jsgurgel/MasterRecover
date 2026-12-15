@@ -1,0 +1,15 @@
+[package]
+name = "rk-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+[lints]
+workspace = true
+[dependencies]
+rk-block = { path = "../rk-block" }
+rk-core = { path = "../rk-core" }
+
+[dev-dependencies]
+rk-carve = { path = "../rk-carve" }
+rk-part = { path = "../rk-part" }

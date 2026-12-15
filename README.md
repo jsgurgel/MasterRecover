@@ -1,0 +1,64 @@
+# MasterRecover
+
+Software de recuperação de dados para Windows e Linux, construído conforme o
+`guia-software-recuperacao-de-dados.md` (pasta acima).
+
+**Estado:** motor, interface e pacotes prontos para **Windows e Linux, com o mesmo comportamento**:
+a interface roda sem privilégios e só o `rk-helper` é elevado quando se escolhe um disco
+(`pkexec` no Linux, UAC no Windows). Imagens de disco nunca pedem elevação.
+
+## Compilar e testar
+
+```bash
+cargo build --workspace            # funciona num clone limpo
+cargo test --workspace
+./testdata/gen_all.sh              # gera imagens de teste (sem root; usa udisks e ntfs-3g)
+./testdata/measure_recovery.sh     # taxa de recuperação dos excluídos (hash idêntico)
+./testdata/measure_carving.sh      # taxa de acerto e falsos positivos do carving
+./testdata/check_readonly.sh       # prova por SHA-256 que nada é gravado nas imagens
+```
+
+Requer Rust 1.87 ou mais novo. No Linux, a interface precisa de `libwebkit2gtk-4.1-dev`
+(veja `.github/workflows/ci.yml`).
+
+## Pacotes
+
+| Sistema | Pacote | Como gerar |
+|---|---|---|
+| Linux | `.deb` (instala em `/usr/bin`, com política polkit) | `app/build-packages.sh` |
+| Windows | instalador NSIS, por máquina (Arquivos de Programas) | job `package` da CI, ou `cargo tauri build --bundles nsis --config tauri.bundle.conf.json` em `app/src-tauri` com `binaries/rk-helper-<triplo>.exe` |
+
+Os dois instalam em pasta protegida, gravável só pelo administrador. Por isso o helper elevado
+não pode ser trocado por um programa sem privilégios. O AppImage deixou de ser gerado: ele
+roda de um arquivo do próprio usuário e, por segurança, não poderia ler discos.
+
+O `tauri.bundle.conf.json` acrescenta o `rk-helper` ao pacote. Ele fica fora do
+`tauri.conf.json` para que `cargo build` funcione sem o helper pré-compilado.
+
+## CLI `rk` (somente leitura)
+
+```bash
+rk list-disks [--all]                         # discos do sistema (loops só com --all)
+rk info <disco-ou-imagem>                     # tamanho, setor, modelo, tipo de mídia
+rk hexdump <fonte> -o 0x1BE -l 64             # bytes em hexadecimal (máx. 16 MiB)
+rk hash <fonte>                               # SHA-256 da fonte inteira
+rk partitions <fonte>                         # tabela MBR/GPT
+rk scan <fonte> [--deleted] [-p N]            # arquivos vivos e excluídos (NTFS, FAT32, exFAT)
+rk recover <fonte> --out <pasta> [--deleted]  # recupera para uma pasta em OUTRO disco
+rk carve <fonte> [--out <pasta>]              # busca por assinatura
+```
+
+Na CLI, ler discos físicos exige privilégio: `sudo` no Linux e um terminal "como administrador" no Windows.
+
+## Estrutura
+
+- `crates/rk-block`: `BlockSource` (trait sem escrita), `FileSource` (imagens e discos, Linux e Windows), `CachedSource` (LRU) e enumeração de discos.
+- `crates/rk-core`: modelo de resultados, janela de partição, leitura de conteúdo e exportação segura.
+- `crates/rk-part`: MBR, EBR e GPT (com cabeçalho reserva).
+- `crates/rk-fs`: NTFS, FAT32 e exFAT.
+- `crates/rk-carve`: carving com validação estrutural.
+- `crates/rk-cli`: binário `rk`.
+- `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
+- `.github/workflows/ci.yml`: clippy com lints de segurança, testes em Linux e Windows, checagem de imagens, cargo-deny e cargo-audit.
+
+Veja `SECURITY-REVIEW.md` para a verificação de segurança de cada fase.

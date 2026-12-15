@@ -1,0 +1,775 @@
+//! # rk-engine
+//!
+//! Estado de uma sessão de recuperação e o protocolo JSON (uma mensagem por linha)
+//! falado entre a interface (sem privilégios) e o `rk-helper` (que lê o disco).
+//!
+//! Segurança: o helper só conversa pela entrada/saída padrão herdadas do processo
+//! que o iniciou (sem sockets, sem rede). Cada pedido é validado aqui, no lado que
+//! tem privilégios; a interface nunca é considerada confiável.
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use base64::Engine as _;
+use rk_block::{BlockSource, FileSource, Owner, SourceInfo};
+use rk_core::export::{export_with, ExportOptions};
+use rk_core::{Entry, Origin, ScanResult, SubSource};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+/// Versão do formato do arquivo de sessão.
+pub const SESSION_VERSION: u32 = 1;
+/// Maior pré-visualização entregue à interface.
+pub const PREVIEW_MAX: u64 = 16 * 1024 * 1024;
+/// Maior página de resultados por consulta.
+pub const PAGE_MAX: usize = 2000;
+
+// ------------------------------------------------------------------ sessão
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeScan {
+    pub label: String,
+    pub start: u64,
+    pub len: u64,
+    pub fs: String,
+    pub result: Option<ScanResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarveState {
+    pub result: ScanResult,
+    pub next_offset: u64,
+    pub done: bool,
+}
+
+/// Tudo o que é preciso para reabrir uma varredura depois.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub version: u32,
+    pub source_path: String,
+    pub source_len: u64,
+    /// SHA-256 do primeiro e do último MiB: confere que é o mesmo disco/imagem.
+    pub fingerprint: String,
+    pub volumes: Vec<VolumeScan>,
+    pub carve: Option<CarveState>,
+}
+
+pub fn fingerprint(src: &dyn BlockSource) -> String {
+    let mut h = Sha256::new();
+    let len = src.len_bytes();
+    let n = len.min(1 << 20);
+    let mut buf = vec![0u8; usize::try_from(n).unwrap_or(0)];
+    if src.read_exact_at(0, &mut buf).is_ok() {
+        h.update(&buf);
+    }
+    if src.read_exact_at(len.saturating_sub(n), &mut buf).is_ok() {
+        h.update(&buf);
+    }
+    h.update(len.to_le_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ------------------------------------------------------------------ categorias
+
+pub fn category(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "heif" | "webp" | "tif" | "tiff" | "avif" | "cr2" | "cr3" | "nef" | "arw"
+        | "dng" | "raw" | "svg" | "ico" => "fotos",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "txt" | "rtf" | "csv" | "md" | "epub"
+        | "html" | "htm" | "xml" | "json" | "sqlite" | "db" => "documentos",
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "3gp" | "m4v" | "wmv" | "mpg" | "mpeg" | "flv" => "videos",
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "wma" | "opus" => "audio",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "apk" | "jar" | "iso" => "compactados",
+        "eml" | "msg" | "pst" | "ost" | "mbox" => "emails",
+        _ => "outros",
+    }
+}
+
+fn mime(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "txt" | "csv" | "md" | "log" | "ini" | "json" | "xml" | "html" | "htm" => "text/plain",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+// ------------------------------------------------------------------ estado
+
+/// Controle da varredura em andamento.
+pub const RUN: u8 = 0;
+pub const PAUSE: u8 = 1;
+pub const STOP: u8 = 2;
+
+pub struct Opened {
+    pub path: PathBuf,
+    pub src: Arc<dyn BlockSource>,
+    pub info: SourceInfo,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub opened: Option<Opened>,
+    pub session: Option<Session>,
+    pub scanning: bool,
+}
+
+/// Identificador global de um item: volume (ou carving) + índice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gid {
+    Vol(usize, usize),
+    Carve(usize),
+}
+
+impl Gid {
+    pub fn parse(s: &str) -> Option<Gid> {
+        if let Some(r) = s.strip_prefix("c:") {
+            return r.parse().ok().map(Gid::Carve);
+        }
+        let r = s.strip_prefix('v')?;
+        let (v, i) = r.split_once(':')?;
+        Some(Gid::Vol(v.parse().ok()?, i.parse().ok()?))
+    }
+    pub fn fmt(self) -> String {
+        match self {
+            Gid::Vol(v, i) => format!("v{v}:{i}"),
+            Gid::Carve(i) => format!("c:{i}"),
+        }
+    }
+}
+
+pub struct Engine {
+    pub state: Mutex<State>,
+    pub control: AtomicU8,
+    /// Usuário dono dos arquivos exportados quando rodamos elevados em nome de alguém.
+    pub owner: Option<Owner>,
+}
+
+impl Engine {
+    pub fn new(owner: Option<Owner>) -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new(State::default()), control: AtomicU8::new(RUN), owner })
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Quando elevado (root em nome de um usuário), só aceita caminhos que pertencem a esse
+/// usuário. Impede que a interface use o helper para ler ou gravar arquivos do sistema.
+fn owned_by_user(path: &Path, owner: Option<&Owner>) -> Result<(), String> {
+    if let Some(o) = owner {
+        let mine = o.owns(path).map_err(|e| format!("{}: {e}", display_path(path)))?;
+        if !mine {
+            return Err(format!("por segurança, use uma pasta/arquivo seu (o dono de {} é outro usuário)", display_path(path)));
+        }
+    }
+    Ok(())
+}
+
+/// Caminho para mostrar ao usuário: no Windows, sem o prefixo `\\?\` que
+/// `canonicalize` acrescenta (`\\?\C:\x` → `C:\x`; `\\?\UNC\s\c` → `\\s\c`).
+pub fn display_path(p: &Path) -> String {
+    let s = p.display().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => s,
+    }
+}
+
+fn err(msg: impl Into<String>) -> Value {
+    json!({ "ok": false, "error": msg.into() })
+}
+
+fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+/// Linha de resultado enviada à interface.
+fn row(gid: Gid, e: &Entry, path: String) -> Value {
+    json!({
+        "id": gid.fmt(),
+        "name": e.name,
+        "path": path,
+        "dir": e.is_dir,
+        "size": e.size,
+        "mtime": e.mtime,
+        "origin": match e.origin { Origin::Live => "live", Origin::Deleted => "deleted", Origin::Orphan => "orphan", Origin::Carved => "carved" },
+        "confidence": match e.confidence { rk_core::Confidence::High => "high", rk_core::Confidence::Medium => "medium", rk_core::Confidence::Low => "low" },
+        "category": if e.is_dir { "pasta" } else { category(&e.name) },
+    })
+}
+
+impl Engine {
+    /// Trata pedidos rápidos (síncronos). `scan` é tratado pelo binário (thread própria).
+    pub fn handle(&self, req: &Value) -> Value {
+        let cmd = s_str(req, "cmd").unwrap_or("");
+        match cmd {
+            "list_disks" => match rk_block::list_disks() {
+                Ok(d) => json!({ "ok": true, "disks": d.iter()
+                    // Dispositivos loop (snaps, imagens montadas) só com "all": true.
+                    .filter(|d| req.get("all").and_then(Value::as_bool).unwrap_or(false) || !d.path.starts_with("/dev/loop"))
+                    .map(|d| json!({
+                    "path": d.path, "size": d.len_bytes, "model": d.model, "rotational": d.rotational,
+                    "removable": d.removable, "readable": d.opened.is_some(),
+                })).collect::<Vec<_>>() }),
+                Err(e) => err(format!("não foi possível listar discos: {e}")),
+            },
+            "open" => self.open(req),
+            "status" => self.status(),
+            "children" => self.children(req),
+            "query" => self.query(req),
+            "preview" => self.preview(req),
+            "export" => self.export(req),
+            "save_session" => self.save_session(req),
+            "load_session" => self.load_session(req),
+            "pause" => {
+                self.control.store(PAUSE, Ordering::SeqCst);
+                json!({ "ok": true })
+            }
+            "resume" => {
+                self.control.store(RUN, Ordering::SeqCst);
+                json!({ "ok": true })
+            }
+            "stop" => {
+                self.control.store(STOP, Ordering::SeqCst);
+                json!({ "ok": true })
+            }
+            _ => err("comando desconhecido"),
+        }
+    }
+
+    fn open(&self, req: &Value) -> Value {
+        let Some(path) = s_str(req, "path") else { return err("caminho ausente") };
+        let mut st = self.lock();
+        if st.scanning {
+            return err("há uma varredura em andamento");
+        }
+        let fsrc = match FileSource::open(Path::new(path)) {
+            Ok(s) => s,
+            Err(e) => return err(format!("não foi possível abrir: {e}")),
+        };
+        let info = fsrc.info();
+        // Elevado: só discos. Imagens são abertas sem privilégios (o usuário precisa conseguir lê-las).
+        if self.owner.is_some() && info.kind != rk_block::SourceKind::BlockDevice {
+            return err("no modo administrador só discos podem ser abertos; abra imagens sem elevação");
+        }
+        let src: Arc<dyn BlockSource> = Arc::new(fsrc);
+        let table = rk_part::read_table(src.as_ref());
+        let mut volumes = Vec::new();
+        if table.partitions.is_empty() {
+            volumes.push(VolumeScan { label: "Volume inteiro".into(), start: 0, len: src.len_bytes(), fs: String::new(), result: None });
+        }
+        for p in &table.partitions {
+            let label = match &p.name {
+                Some(n) => format!("Partição {} — {n} ({})", p.number, p.type_desc),
+                None => format!("Partição {} ({})", p.number, p.type_desc),
+            };
+            volumes.push(VolumeScan { label, start: p.start, len: p.len, fs: String::new(), result: None });
+        }
+        let session = Session {
+            version: SESSION_VERSION,
+            source_path: info.path.clone(),
+            source_len: info.len_bytes,
+            fingerprint: fingerprint(src.as_ref()),
+            volumes,
+            carve: None,
+        };
+        let resp = json!({
+            "ok": true,
+            "source": { "path": info.path, "size": info.len_bytes, "kind": format!("{:?}", info.kind),
+                        "rotational": info.rotational, "model": info.model },
+            "scheme": format!("{:?}", table.scheme),
+            "warnings": table.warnings,
+            "volumes": session.volumes.iter().map(|v| json!({ "label": v.label, "size": v.len })).collect::<Vec<_>>(),
+        });
+        st.opened = Some(Opened { path: PathBuf::from(path), src, info });
+        st.session = Some(session);
+        resp
+    }
+
+    fn status(&self) -> Value {
+        let st = self.lock();
+        let Some(s) = &st.session else { return json!({ "ok": true, "open": false }) };
+        let mut counts = serde_json::Map::new();
+        let mut total = 0u64;
+        let mut deleted = 0u64;
+        let mut add = |e: &Entry| {
+            if e.is_dir {
+                return;
+            }
+            total += 1;
+            if e.origin != Origin::Live {
+                deleted += 1;
+            }
+            let c = counts.entry(category(&e.name)).or_insert(json!(0));
+            *c = json!(c.as_u64().unwrap_or(0) + 1);
+        };
+        for v in &s.volumes {
+            if let Some(r) = &v.result {
+                r.entries.iter().for_each(&mut add);
+            }
+        }
+        if let Some(c) = &s.carve {
+            c.result.entries.iter().for_each(&mut add);
+        }
+        json!({
+            "ok": true, "open": true, "scanning": st.scanning, "total": total, "deleted": deleted,
+            "categories": counts,
+            "volumes": s.volumes.iter().map(|v| json!({ "label": v.label, "fs": v.fs, "scanned": v.result.is_some(),
+                "warnings": v.result.as_ref().map(|r| r.warnings.clone()).unwrap_or_default() })).collect::<Vec<_>>(),
+            "carve": s.carve.as_ref().map(|c| json!({ "done": c.done, "next_offset": c.next_offset, "len": s.source_len })),
+        })
+    }
+
+    /// Filhos de um nó da árvore. Sem `node`: as raízes (uma por volume + carving).
+    fn children(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(s) = &st.session else { return err("nenhuma fonte aberta") };
+        let mut out = Vec::new();
+        match s_str(req, "node").map(Gid::parse) {
+            None => {
+                for (vi, v) in s.volumes.iter().enumerate() {
+                    if let Some(r) = &v.result {
+                        if let Some(e) = r.entries.first() {
+                            let mut rw = row(Gid::Vol(vi, 0), e, e.name.clone());
+                            if let Some(o) = rw.as_object_mut() {
+                                o.insert("name".into(), json!(format!("{} — {}", v.label, v.fs)));
+                            }
+                            out.push(rw);
+                        }
+                    }
+                }
+                if let Some(c) = &s.carve {
+                    if let Some(e) = c.result.entries.first() {
+                        out.push(row(Gid::Carve(0), e, e.name.clone()));
+                    }
+                }
+            }
+            Some(None) => return err("nó inválido"),
+            Some(Some(g)) => {
+                let (res, mk): (&ScanResult, Box<dyn Fn(usize) -> Gid>) = match g {
+                    Gid::Vol(v, _) => match s.volumes.get(v).and_then(|x| x.result.as_ref()) {
+                        Some(r) => (r, Box::new(move |i| Gid::Vol(v, i))),
+                        None => return err("volume inválido"),
+                    },
+                    Gid::Carve(_) => match &s.carve {
+                        Some(c) => (&c.result, Box::new(Gid::Carve)),
+                        None => return err("sem carving"),
+                    },
+                };
+                let parent = match g {
+                    Gid::Vol(_, i) | Gid::Carve(i) => i,
+                };
+                for e in res.entries.iter().filter(|e| e.parent == Some(parent)) {
+                    out.push(row(mk(e.id), e, res.path_of(e.id).join("/")));
+                    if out.len() >= 50_000 {
+                        break;
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| b["dir"].as_bool().cmp(&a["dir"].as_bool()).then(a["name"].as_str().cmp(&b["name"].as_str())));
+        json!({ "ok": true, "items": out })
+    }
+
+    /// Lista plana filtrada e paginada (visão "por tipo" e busca).
+    fn query(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(s) = &st.session else { return err("nenhuma fonte aberta") };
+        let text = s_str(req, "text").unwrap_or("").to_lowercase();
+        let cat = s_str(req, "category").unwrap_or("");
+        let only_deleted = req.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+        let min_conf = s_str(req, "min_confidence").unwrap_or("");
+        let offset = usize::try_from(req.get("offset").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+        let limit = usize::try_from(req.get("limit").and_then(Value::as_u64).unwrap_or(500)).unwrap_or(500).min(PAGE_MAX);
+        let keep = |e: &Entry| {
+            !e.is_dir
+                && (!only_deleted || e.origin != Origin::Live)
+                && (cat.is_empty() || category(&e.name) == cat)
+                && (text.is_empty() || e.name.to_lowercase().contains(&text))
+                && match min_conf {
+                    "high" => e.confidence == rk_core::Confidence::High,
+                    "medium" => e.confidence >= rk_core::Confidence::Medium,
+                    _ => true,
+                }
+        };
+        let mut total = 0usize;
+        let mut items = Vec::new();
+        let mut visit = |res: &ScanResult, mk: &dyn Fn(usize) -> Gid| {
+            for e in res.entries.iter().filter(|e| keep(e)) {
+                if total >= offset && items.len() < limit {
+                    items.push(row(mk(e.id), e, res.path_of(e.id).join("/")));
+                }
+                total += 1;
+            }
+        };
+        for (vi, v) in s.volumes.iter().enumerate() {
+            if let Some(r) = &v.result {
+                visit(r, &|i| Gid::Vol(vi, i));
+            }
+        }
+        if let Some(c) = &s.carve {
+            visit(&c.result, &Gid::Carve);
+        }
+        json!({ "ok": true, "total": total, "items": items })
+    }
+
+    /// Resolve um id em (fonte para ler o conteúdo, resultado, índice).
+    fn resolve<'a>(&self, st: &'a State, g: Gid) -> Option<(Box<dyn BlockSource>, &'a ScanResult, usize)> {
+        let o = st.opened.as_ref()?;
+        let s = st.session.as_ref()?;
+        match g {
+            Gid::Vol(v, i) => {
+                let vol = s.volumes.get(v)?;
+                let sub = SubSource::new(Arc::clone(&o.src), vol.start, vol.len)?;
+                Some((Box::new(sub), vol.result.as_ref()?, i))
+            }
+            Gid::Carve(i) => {
+                let sub = SubSource::new(Arc::clone(&o.src), 0, o.src.len_bytes())?;
+                Some((Box::new(sub), &s.carve.as_ref()?.result, i))
+            }
+        }
+    }
+
+    fn preview(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(g) = s_str(req, "entry").and_then(Gid::parse) else { return err("item inválido") };
+        let max = req.get("max").and_then(Value::as_u64).unwrap_or(4 << 20).min(PREVIEW_MAX);
+        let Some((src, res, i)) = self.resolve(&st, g) else { return err("item não encontrado") };
+        let Some(e) = res.entries.get(i) else { return err("item não encontrado") };
+        if e.is_dir {
+            return err("é uma pasta");
+        }
+        match rk_core::read_to_vec(src.as_ref(), e, max) {
+            Ok(data) => json!({
+                "ok": true, "mime": mime(&e.name), "size": e.size, "truncated": e.size > max,
+                "data": base64::engine::general_purpose::STANDARD.encode(&data),
+            }),
+            Err(er) => err(format!("não foi possível ler: {er}")),
+        }
+    }
+
+    fn export(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(dest) = s_str(req, "dest") else { return err("destino ausente") };
+        let dest = match std::fs::canonicalize(dest) {
+            Ok(d) => d,
+            Err(e) => return err(format!("destino inválido: {e}")),
+        };
+        if let Err(e) = owned_by_user(&dest, self.owner.as_ref()) {
+            return err(e);
+        }
+        let Some(ids) = req.get("ids").and_then(Value::as_array) else { return err("lista de itens ausente") };
+        let Some(o) = st.opened.as_ref() else { return err("nenhuma fonte aberta") };
+        // Agrupa por volume para exportar com a janela de leitura certa.
+        let mut groups: std::collections::BTreeMap<String, (Gid, Vec<usize>)> = std::collections::BTreeMap::new();
+        for id in ids.iter().filter_map(Value::as_str).filter_map(Gid::parse) {
+            let (key, i) = match id {
+                Gid::Vol(v, i) => (format!("v{v}"), i),
+                Gid::Carve(i) => ("c".to_string(), i),
+            };
+            groups.entry(key).or_insert((id, Vec::new())).1.push(i);
+        }
+        let opts = ExportOptions { owner: self.owner.clone() };
+        let (mut ok, mut failed) = (0usize, Vec::new());
+        let mut bytes = 0u64;
+        for (_, (g, list)) in groups {
+            let Some((src, res, _)) = self.resolve(&st, g) else { continue };
+            match export_with(src.as_ref(), &o.info, res, &list, &dest, &opts) {
+                Ok(rep) => {
+                    ok += rep.exported.len();
+                    bytes += rep.exported.iter().map(|(_, _, n)| *n).sum::<u64>();
+                    failed.extend(rep.failed.into_iter().map(|(i, e)| json!({ "path": res.path_of(i).join("/"), "error": e })));
+                }
+                Err(e) => return err(e.to_string()),
+            }
+        }
+        json!({ "ok": true, "exported": ok, "bytes": bytes, "failed": failed, "dest": display_path(&dest) })
+    }
+
+    fn save_session(&self, req: &Value) -> Value {
+        let st = self.lock();
+        let Some(path) = s_str(req, "path") else { return err("caminho ausente") };
+        let Some(s) = &st.session else { return err("nada para salvar") };
+        let Some(o) = &st.opened else { return err("nada para salvar") };
+        let path = PathBuf::from(path);
+        // A sessão também é "escrita": nunca no disco de origem.
+        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else { return err("caminho inválido") };
+        if let Err(e) = rk_core::export::check_destination(&o.info, parent) {
+            return err(e.to_string());
+        }
+        let parent = match std::fs::canonicalize(parent) {
+            Ok(p) => p,
+            Err(e) => return err(format!("pasta inválida: {e}")),
+        };
+        if let Err(e) = owned_by_user(&parent, self.owner.as_ref()) {
+            return err(e);
+        }
+        let Some(fname) = path.file_name() else { return err("caminho inválido") };
+        let path = parent.join(fname);
+        if std::fs::symlink_metadata(&path).map(|m| !m.is_file()).unwrap_or(false) {
+            return err("o destino existe e não é um arquivo comum");
+        }
+        let data = match serde_json::to_vec(s) {
+            Ok(d) => d,
+            Err(e) => return err(e.to_string()),
+        };
+        let tmp = path.with_extension("mrsession.tmp");
+        let res = (|| -> std::io::Result<()> {
+            let mut opts = std::fs::OpenOptions::new();
+            // Arquivo temporário novo (nunca reaproveita um existente, nem link).
+            let _ = std::fs::remove_file(&tmp);
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            std::io::Write::write_all(&mut f, &data)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &path)?;
+            if let Some(o) = &self.owner {
+                o.give(&path)?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => json!({ "ok": true, "path": display_path(&path) }),
+            Err(e) => err(format!("não foi possível salvar: {e}")),
+        }
+    }
+
+    fn load_session(&self, req: &Value) -> Value {
+        let Some(path) = s_str(req, "path") else { return err("caminho ausente") };
+        // Limite de tamanho: um arquivo de sessão gigante não pode esgotar a memória.
+        if let Err(e) = owned_by_user(Path::new(path), self.owner.as_ref()) {
+            return err(e);
+        }
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() && m.len() <= 2 << 30 => {}
+            Ok(_) => return err("arquivo de sessão inválido ou grande demais"),
+            Err(e) => return err(e.to_string()),
+        }
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(e) => return err(e.to_string()),
+        };
+        let s: Session = match serde_json::from_slice(&data) {
+            Ok(s) => s,
+            Err(e) => return err(format!("sessão corrompida: {e}")),
+        };
+        if s.version != SESSION_VERSION {
+            return err("versão de sessão não suportada");
+        }
+        // Reabre a mesma fonte e confere a identidade antes de confiar nos offsets.
+        let opened = self.open(&json!({ "path": s.source_path }));
+        if opened.get("ok") != Some(&json!(true)) {
+            return opened;
+        }
+        let mut st = self.lock();
+        let Some(o) = &st.opened else { return err("fonte não abriu") };
+        if o.src.len_bytes() != s.source_len || fingerprint(o.src.as_ref()) != s.fingerprint {
+            st.opened = None;
+            st.session = None;
+            return err("a fonte atual não é a mesma da sessão salva (tamanho ou conteúdo diferente)");
+        }
+        let n = s.volumes.len();
+        st.session = Some(s);
+        drop(st);
+        let mut r = self.status();
+        if let Some(o) = r.as_object_mut() {
+            o.insert("volumes_loaded".into(), json!(n));
+        }
+        r
+    }
+}
+
+/// Varredura completa (sistemas de arquivos e, se `deep`, carving), com eventos.
+/// Roda numa thread própria; respeita pausa/parada pelo `control`.
+pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
+    let (src, n_vol) = {
+        let mut st = engine.lock();
+        let (Some(o), Some(s)) = (&st.opened, &st.session) else {
+            emit(json!({ "event": "scan_error", "error": "nenhuma fonte aberta" }));
+            return;
+        };
+        let x = (Arc::clone(&o.src), s.volumes.len());
+        st.scanning = true;
+        x
+    };
+    engine.control.store(RUN, Ordering::SeqCst);
+    for vi in 0..n_vol {
+        let (start, len, done) = {
+            let st = engine.lock();
+            let Some(v) = st.session.as_ref().and_then(|s| s.volumes.get(vi)) else { break };
+            (v.start, v.len, v.result.is_some())
+        };
+        if done {
+            continue;
+        }
+        emit(json!({ "event": "progress", "phase": "quick", "volume": vi, "of": n_vol }));
+        let Some(sub) = SubSource::new(Arc::clone(&src), start, len) else { continue };
+        let (kind, res) = rk_fs::scan(&sub);
+        let mut st = engine.lock();
+        if let Some(v) = st.session.as_mut().and_then(|s| s.volumes.get_mut(vi)) {
+            v.fs = kind.label().into();
+            v.result = Some(res.unwrap_or_default());
+        }
+    }
+    emit(json!({ "event": "quick_done" }));
+    if deep {
+        let start = {
+            let st = engine.lock();
+            match st.session.as_ref().and_then(|s| s.carve.as_ref()) {
+                Some(c) if c.done => None,
+                Some(c) => Some(c.next_offset),
+                None => Some(0),
+            }
+        };
+        if let Some(start) = start {
+            // Só espaço livre: pula o que pertence a arquivos vivos já listados (evita
+            // duplicatas e acelera). Excluídos NÃO são pulados: o carving pode
+            // recuperar melhor um excluído cujo mapa se perdeu.
+            let (skip, volume_starts) = {
+                let st = engine.lock();
+                let mut ranges = Vec::new();
+                let mut starts = Vec::new();
+                if let Some(s) = st.session.as_ref() {
+                    for v in &s.volumes {
+                        starts.push(v.start);
+                        let Some(r) = &v.result else { continue };
+                        for e in r.entries.iter().filter(|e| e.origin == rk_core::Origin::Live) {
+                            if let rk_core::Content::Runs(runs) = &e.content {
+                                for run in runs {
+                                    if let rk_core::Run::Data { offset, len } = run {
+                                        if let Some(a) = v.start.checked_add(*offset) {
+                                            ranges.push((a, a.saturating_add(*len)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (rk_carve::merge_ranges(ranges), starts)
+            };
+            let opts = rk_carve::CarveOptions { start, skip, volume_starts, ..Default::default() };
+            let mut last_emit = std::time::Instant::now();
+            let res = rk_carve::carve(src.as_ref(), &opts, |done, total| {
+                loop {
+                    match engine.control.load(Ordering::SeqCst) {
+                        STOP => return false,
+                        PAUSE => {
+                            emit(json!({ "event": "paused", "done": done, "total": total }));
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
+                        _ => break,
+                    }
+                }
+                if last_emit.elapsed().as_millis() > 300 {
+                    emit(json!({ "event": "progress", "phase": "deep", "done": done, "total": total }));
+                    last_emit = std::time::Instant::now();
+                }
+                true
+            });
+            let mut st = engine.lock();
+            if let Some(s) = st.session.as_mut() {
+                let next = res.stopped_at.unwrap_or(s.source_len);
+                let done = res.stopped_at.is_none();
+                // Junta com o que já tinha sido achado antes de uma pausa/retomada.
+                let merged = match s.carve.take() {
+                    Some(mut prev) => {
+                        merge_carve(&mut prev.result, res);
+                        prev.result
+                    }
+                    None => res,
+                };
+                s.carve = Some(CarveState { result: merged, next_offset: next, done });
+            }
+        }
+    }
+    engine.lock().scanning = false;
+    let stopped = engine.control.load(Ordering::SeqCst) == STOP;
+    engine.control.store(RUN, Ordering::SeqCst);
+    emit(json!({ "event": "scan_done", "stopped": stopped }));
+}
+
+/// Acrescenta os arquivos de `add` (de uma retomada) ao resultado anterior,
+/// reaproveitando as pastas por extensão.
+fn merge_carve(base: &mut ScanResult, add: ScanResult) {
+    let mut folder_of: std::collections::HashMap<String, usize> =
+        base.entries.iter().filter(|e| e.is_dir && e.parent == Some(0)).map(|e| (e.name.clone(), e.id)).collect();
+    if base.entries.is_empty() {
+        *base = add;
+        return;
+    }
+    for e in add.entries.iter().filter(|e| !e.is_dir) {
+        let ext = add.entries.get(e.parent.unwrap_or(0)).map(|p| p.name.clone()).unwrap_or_default();
+        let parent = match folder_of.get(&ext) {
+            Some(&id) => id,
+            None => {
+                let id = base.entries.len();
+                let mut d = add.entries.get(e.parent.unwrap_or(0)).cloned().unwrap_or_else(|| e.clone());
+                d.id = id;
+                d.parent = Some(0);
+                base.entries.push(d);
+                folder_of.insert(ext, id);
+                id
+            }
+        };
+        let mut n = e.clone();
+        n.id = base.entries.len();
+        n.parent = Some(parent);
+        base.entries.push(n);
+    }
+    base.warnings.extend(add.warnings);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gid_roundtrip_and_rejects_garbage() {
+        for g in [Gid::Vol(0, 5), Gid::Vol(3, 0), Gid::Carve(9)] {
+            assert_eq!(Gid::parse(&g.fmt()), Some(g));
+        }
+        for bad in ["", "v", "v1", "v:1", "x1:2", "c:", "c:-1", "v1:99999999999999999999999"] {
+            assert_eq!(Gid::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_paths_are_shown_without_verbatim_prefix() {
+        assert_eq!(display_path(Path::new(r"\\?\D:\Recuperados")), r"D:\Recuperados");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\c\x")), r"\\srv\c\x");
+        assert_eq!(display_path(Path::new(r"\\?\Volume{x}\a")), r"\\?\Volume{x}\a");
+        assert_eq!(display_path(Path::new("/home/a/b")), "/home/a/b");
+    }
+
+    #[test]
+    fn categories() {
+        assert_eq!(category("IMG.JPG"), "fotos");
+        assert_eq!(category("a.tar.gz"), "compactados");
+        assert_eq!(category("semextensao"), "outros");
+    }
+}

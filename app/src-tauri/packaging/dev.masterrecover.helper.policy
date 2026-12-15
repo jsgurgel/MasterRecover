@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>MasterRecover</vendor>
+  <action id="dev.masterrecover.helper">
+    <description>Read disks to recover files</description>
+    <description xml:lang="pt_BR">Ler discos para recuperar arquivos</description>
+    <message>MasterRecover needs to read the disk (read only) to look for lost files.</message>
+    <message xml:lang="pt_BR">O MasterRecover precisa ler o disco (somente leitura) para procurar arquivos perdidos.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/rk-helper</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,14 @@
+//! # rk-core
+//! Modelo de resultados, janelas de partição, leitura de conteúdo e exportação segura.
+
+#![forbid(unsafe_code)]
+
+pub mod bytes;
+pub mod content;
+pub mod export;
+pub mod model;
+pub mod subsource;
+
+pub use content::{copy_content, read_to_vec, ContentError};
+pub use model::{Confidence, Content, Entry, Origin, Run, ScanResult};
+pub use subsource::SubSource;

@@ -1,0 +1,17 @@
+[package]
+name = "rk-core"
+description = "Modelo de resultados, leitura de conteúdo e exportação segura do MasterRecover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rk-block = { path = "../rk-block" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

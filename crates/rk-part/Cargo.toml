@@ -1,0 +1,15 @@
+[package]
+name = "rk-part"
+description = "Tabelas de partição (MBR, EBR, GPT) do MasterRecover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rk-block = { path = "../rk-block" }
+rk-core = { path = "../rk-core" }
+crc32fast = "1"

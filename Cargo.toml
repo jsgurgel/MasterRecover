@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = ["crates/rk-block", "crates/rk-core", "crates/rk-part", "crates/rk-fs", "crates/rk-carve", "crates/rk-engine", "crates/rk-cli", "app/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.87"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+# Nas crates de parsing usamos checked_* em todo valor vindo do disco e
+# overflow-checks=true (pânico capturado pelo orquestrador) para o resto.
+# Na camada de blocos o lint fica em "deny" (ver rk-block/src/lib.rs).
+arithmetic_side_effects = "allow"
+panic = "deny"
+cast_possible_truncation = "deny"
+
+[profile.release]
+overflow-checks = true
+panic = "unwind"
+
+# Hash rápido mesmo em builds de depuração (testes com imagens grandes).
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Analisadores otimizados também em `cargo test` (o fuzz lê centenas de MiB). As
+# verificações de overflow e debug_assertions do perfil dev continuam ativas.
+[profile.dev.package.rk-block]
+opt-level = 2
+[profile.dev.package.rk-core]
+opt-level = 2
+[profile.dev.package.rk-part]
+opt-level = 2
+[profile.dev.package.rk-fs]
+opt-level = 2
+[profile.dev.package.rk-carve]
+opt-level = 2

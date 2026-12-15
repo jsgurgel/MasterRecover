@@ -1,0 +1,23 @@
+[package]
+name = "rk-cli"
+description = "Interface de linha de comando do MasterRecover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rk"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rk-block = { path = "../rk-block" }
+rk-core = { path = "../rk-core" }
+rk-part = { path = "../rk-part" }
+rk-fs = { path = "../rk-fs" }
+rk-carve = { path = "../rk-carve" }
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"

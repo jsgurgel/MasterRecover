@@ -1,0 +1,142 @@
+//! Fuzzing por mutação: corrompe bytes aleatórios das áreas de metadados das imagens
+//! reais de teste e roda TODOS os analisadores. Exige: nenhum pânico, nenhum travamento.
+//! Iterações: RK_FUZZ_ITERS (padrão 150 por imagem).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::cast_possible_truncation)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rk_block::{BlockSource, ReadError, SourceInfo, SourceKind};
+
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+struct Mutated {
+    base: Arc<Vec<u8>>,
+    patch: HashMap<u64, u8>,
+    len: u64,
+}
+impl BlockSource for Mutated {
+    fn sector_size(&self) -> u32 {
+        512
+    }
+    fn len_bytes(&self) -> u64 {
+        self.len
+    }
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<usize, ReadError> {
+        if off > self.len {
+            return Err(ReadError::OutOfRange { offset: off, len: self.len });
+        }
+        let n = buf.len().min((self.len - off) as usize);
+        buf[..n].copy_from_slice(&self.base[off as usize..off as usize + n]);
+        // Percorre o patch (até 64 itens), não cada byte lido: senão o teste mede a si mesmo.
+        for (&at, &v) in &self.patch {
+            if at >= off && at - off < n as u64 {
+                buf[(at - off) as usize] = v;
+            }
+        }
+        Ok(n)
+    }
+    fn info(&self) -> SourceInfo {
+        SourceInfo {
+            path: "mem".into(),
+            kind: SourceKind::ImageFile,
+            len_bytes: self.len,
+            logical_sector_size: 512,
+            model: None,
+            serial: None,
+            rotational: None,
+        }
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+}
+
+#[test]
+fn mutated_images_never_panic_or_hang() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/out");
+    let iters: usize = std::env::var("RK_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|i| {
+        PANICS.fetch_add(1, Ordering::SeqCst);
+        eprintln!("PÂNICO: {i}");
+    }));
+    let mut rng = Rng(0xDEADBEEF);
+    let mut ran = 0;
+    for name in [
+        "ntfs_delete.img",
+        "fat32_delete.img",
+        "exfat_delete.img",
+        "fat16_delete.img",
+        "fat12_delete.img",
+        "ext2_delete.img",
+        "ext3_delete.img",
+        "ext4_delete.img",
+        "disk_gpt.img",
+        "carve.img",
+        "carve2.img",
+    ] {
+        let p = dir.join(name);
+        let Ok(data) = std::fs::read(&p) else {
+            eprintln!("ausente: {name}");
+            continue;
+        };
+        let base = Arc::new(data);
+        let len = base.len() as u64;
+        // Metadados ficam no começo (boot, FAT, MFT, diretórios): mira os primeiros 8 MiB.
+        let hot = len.min(8 << 20);
+        let mut slowest = (Duration::ZERO, 0usize);
+        for it in 0..iters {
+            let mut patch = HashMap::new();
+            let n = 1 + (rng.next() % 64) as usize;
+            for _ in 0..n {
+                // ext: o journal e as tabelas ficam espalhados; metade das vezes mira o volume todo.
+                let off = if it % 4 == 0 {
+                    rng.next() % 4096
+                } else if name.starts_with("ext") && it % 2 == 1 {
+                    rng.next() % len
+                } else {
+                    rng.next() % hot
+                };
+                patch.insert(off, rng.next() as u8);
+            }
+            let src = Mutated { base: Arc::clone(&base), patch, len };
+            let t = Instant::now();
+            let _ = rk_part::read_table(&src);
+            let (_, res) = rk_fs::scan(&src);
+            if let Some(r) = &res {
+                assert!(!r.warnings.iter().any(|w| w.contains("erro interno")), "pânico contido em {name}: {:?}", r.warnings);
+                // O conteúdo de cada entrada deve ser legível sem pânico (até 1 MiB).
+                for e in r.entries.iter().take(200) {
+                    let _ = rk_core::read_to_vec(&src, e, 1 << 20);
+                }
+            }
+            // Carving do ext2 (64 MiB) custa ~1 s: uma em cada 5 iterações basta.
+            if name.starts_with("carve") || (name == "ext2_delete.img" && it % 5 == 0) {
+                let _ = rk_carve::carve(&src, &rk_carve::CarveOptions::default(), |_, _| true);
+            }
+            let took = t.elapsed();
+            if took > slowest.0 {
+                slowest = (took, it);
+            }
+            assert!(took < Duration::from_secs(20), "lento demais em {name}, iteração {it}: {took:?} (possível laço)");
+            ran += 1;
+        }
+        eprintln!("{name}: iteração mais lenta = {} ({:?})", slowest.1, slowest.0);
+    }
+    std::panic::set_hook(prev);
+    assert_eq!(PANICS.load(Ordering::SeqCst), 0, "houve pânico em algum analisador");
+    eprintln!("{ran} execuções sem pânico");
+}

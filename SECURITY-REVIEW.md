@@ -1,0 +1,185 @@
+# Verificação de segurança por fase
+
+> Regra do projeto: nenhuma etapa é concluída sem verificação profunda de bugs e
+> vulnerabilidades (guia, seção 18).
+
+## Fase 0: fundação (2026-12-13)
+
+### Verificado
+- **Sem escrita na origem:** a trait `BlockSource` não tem métodos de escrita. `FileSource` abre só com `read(true)`. Teste de integração abre imagens com permissão `0444` (abrir com escrita falharia), e `check_readonly.sh` compara o SHA-256 das 6 imagens antes e depois: **0 falhas**.
+- **Entradas malformadas:** offsets `u64::MAX` e `MAX-1`, leituras além do fim, tamanhos não alinhados e 2.000 leituras aleatórias comparadas byte a byte com a leitura de referência (com e sem cache): todos passam.
+- **Tipos de arquivo perigosos (Linux):** FIFOs, diretórios, sockets e dispositivos de caractere são recusados *antes* de abrir. A abertura usa `O_NONBLOCK`, e depois o objeto aberto é comparado por `dev`/`ino` com o verificado (evita TOCTOU). Há teste com FIFO real: não trava.
+- **Caminhos no Windows:** lista fechada (`\\.\PhysicalDriveN`, `\\.\X:`, `\\?\Volume{GUID}`, arquivos locais). Pipes (`\\.\pipe\...`, inclusive com `/`), portas COM, UNC, `\??\`, `GLOBALROOT` e sufixos estranhos são recusados. São 23 casos testados.
+- **Injeção de terminal:** o hexdump só imprime ASCII imprimível (teste com os 256 valores de byte). Modelo e serial vindos do firmware passam por `sanitize_display` (remove caracteres de controle e limita o tamanho).
+- **Aritmética:** todo offset usa `checked_*`. Divisões e restos usam `checked_div`/`checked_rem`. `overflow-checks = true` também em release. Lints `unwrap_used`, `indexing_slicing`, `arithmetic_side_effects`, `panic` e `cast_possible_truncation` estão como `deny`.
+- **Memória limitada:** pedidos ao SO são de no máximo 4 MiB, e o hexdump é limitado a 16 MiB.
+- **`unsafe`:** a crate tem `deny(unsafe_code)`. A única exceção é o módulo `ioctl` do Windows (2 chamadas `DeviceIoControl` com saídas de tamanho fixo, documentadas com `SAFETY`). No Linux não há `unsafe`.
+
+### Problemas encontrados e corrigidos nesta revisão
+1. O helper elevado do Windows aceitaria qualquer caminho `\\.\...`, inclusive named pipes. **Corrigido** com a lista fechada e testes.
+2. Divisões e restos sem verificação, que causariam panic se o tamanho de setor fosse 0 em um dado corrompido. **Corrigido** com `checked_*`.
+3. A listagem de discos poluída por dispositivos `loop` de snaps. **Corrigido:** eles só aparecem com `--all`.
+
+### Limitações conhecidas (pendentes, sem impacto de segurança conhecido)
+- O código específico de Windows **não foi compilado neste ambiente** (não há toolchain Windows aqui). A CI compila e testa em `windows-latest`, e a parte de validação de caminhos é testada no Linux.
+- `cargo clippy`, `cargo fmt`, `cargo deny` e `cargo audit` **não foram executados localmente** porque não estão instalados aqui. Eles rodam na CI.
+- `rk list-disks` abre cada disco para testar o acesso. Em leitores de mídia removível isso pode acordar o dispositivo, mas é inofensivo (`O_NONBLOCK`, somente leitura).
+- Um setor ilegível faz falhar a leitura do bloco de até 4 MiB que o contém. A leitura tolerante a erro (estilo ddrescue) está prevista na Fase 2.
+
+## Fase 1: motor de recuperação (2026-12-14)
+
+Escopo: `rk-core` (modelo e exportação), `rk-part` (MBR/EBR/GPT), `rk-fs` (NTFS, FAT32, exFAT), `rk-carve` e os comandos `partitions`, `scan`, `recover` e `carve`.
+
+### Verificado
+- **Fuzzing por mutação** (`crates/rk-fs/tests/fuzz_images.rs`): bytes aleatórios corrompidos nas áreas de metadados das imagens reais (NTFS, FAT32, exFAT, disco GPT, imagem de carving). Em cada caso rodam todos os analisadores e a leitura do conteúdo. Exige zero pânicos (um *panic hook* conta todos, inclusive os contidos) e no máximo 20 s por caso. Campanha longa: **7.500 execuções (1.500 por imagem), 0 pânicos, 0 travamentos** (86 s em release).
+- **Laços e estruturas absurdas:** cadeias FAT, EBRs e árvores de diretório têm detecção de ciclo e limites. Há tetos para registros MFT (50 M), trechos por arquivo (100 k), FAT e bitmap lidos, entradas por volume (5 M), profundidade (64) e tamanho máximo por formato no carving.
+- **Exportação com nomes hostis** (`crates/rk-core/tests/export_safety.rs`): testamos `..`, `../../x`, `/etc/passwd`, `CON`, NUL, sequências ESC e nomes duplicados. Todos os arquivos ficam **dentro** do destino (conferido com `canonicalize`) e nada é criado fora dele.
+- **Links simbólicos no destino:** um link no lugar de uma pasta faz a exportação ser recusada. Um link no lugar de um arquivo não é seguido: o arquivo é criado com outro nome (`create_new` + `O_NOFOLLOW`), e o alvo do link fica intacto.
+- **Mesmo disco:** quando a fonte é um disco, o destino é resolvido até os discos físicos via sysfs, atravessando partições, LVM, dm e md (`slaves/`). Se coincidir, a exportação é recusada. No Windows ela é **recusada por padrão** até a verificação ser implementada (recuperar a partir de imagem funciona).
+- **Honestidade da confiança:** um arquivo excluído cujos clusters estão hoje alocados aparece como "provavelmente sobrescrito". Testado simulando reuso de cluster numa imagem FAT32. Conteúdo NTFS comprimido ou EFS não é exportado como lixo: o arquivo aparece com confiança baixa e sem conteúdo.
+- **Sem escrita na origem:** `check_readonly.sh` passou nas 10 imagens, e `measure_recovery.sh` confere o hash de cada imagem antes e depois da recuperação.
+- **Pânicos contidos:** `rk_fs::scan` e cada parser de carving rodam dentro de `catch_unwind`. Um bug vira aviso e não derruba a sessão (mas o fuzzing exige que nenhum ocorra).
+
+### Problemas encontrados e corrigidos nesta revisão
+1. **Carving lia bytes velhos do buffer** no último bloco da fonte. Isso podia gerar um falso positivo com dados do bloco anterior. Corrigido limitando a busca aos bytes realmente lidos.
+2. **Desempenho patológico:** o JPEG relia 256 KiB a cada `FF00`, o CRC do PNG carregava chunks inteiros na memória e a classificação de ZIP varria o arquivo todo. Agora tudo é lido em blocos com memória constante.
+3. **O gerador de teste do NTFS usava o driver `ntfs3`**, que zera registros da MFT ao excluir (o Windows não faz isso). O teste passava a medir o driver, não o software. Agora usamos `ntfs-3g`, que se comporta como o Windows.
+4. **Os PDFs do corpus não tinham `startxref`.** Eram PDFs irreais, e a métrica de carving ficava errada. Agora são PDFs mínimos válidos.
+
+### Métricas (imagens de teste, sem sobrescrita)
+| Cenário | Resultado |
+|---|---|
+| NTFS: 11 excluídos (inclui pasta excluída, residente de 3 bytes) | 11/11 com hash idêntico |
+| FAT32: 11 excluídos | 11/11 |
+| exFAT: 11 excluídos | 11/11 |
+| Carving sem sistema de arquivos: 12 arquivos | 12/12, 0 falsos positivos |
+| ext4 | 0/2 (previsto para a Fase 2) |
+
+### Limitações e riscos residuais
+- Na CLI rodada com `sudo`, os arquivos recuperados passam ao usuário real via `SUDO_UID` só no helper; a CLI `rk` ainda cria como root (modo 0600).
+- Há uma janela TOCTOU entre criar uma pasta no destino e conferir que ela não é link. Só é explorável por quem já pode escrever na pasta de destino. A solução definitiva (`openat`/`mkdirat` relativos a um descritor) fica registrada como pendência.
+- O carving percorre a fonte inteira, não só o espaço não alocado. Pode repetir arquivos que também apareceram pelo sistema de arquivos (aparecem em `[Carving]`).
+- As imagens de teste são pequenas e sem fragmentação. Ainda falta medir a recuperação em mídias reais e fragmentadas (Fase 2/3).
+- `clippy`, `cargo-deny` e `cargo-audit` continuam sem rodar localmente, só na CI.
+
+## Fase 1 — interface gráfica, helper e sessão (2026-12-14)
+
+### Arquitetura verificada
+- **Interface sem privilégios** (Tauri 2, HTML/JS puro, sem bibliotecas externas). Ela não lê discos: tudo passa pelo `rk-helper`, um processo filho que conversa **só por stdin/stdout** (JSON por linha, sem sockets).
+- **Elevação só para discos:** no Linux o helper é iniciado via `pkexec`, e o sistema pede a senha. Imagens são abertas sem elevação.
+- **Lista fechada de comandos** no backend Tauri. Pedidos de até 1 MiB por linha, JSON inválido rejeitado, pânicos contidos. O helper encerra quando a interface fecha o stdin, o que funciona mesmo rodando como root.
+- **CSP estrita:** só `'self'`, sem `unsafe-inline`/`eval`, `object-src 'none'`, `freezePrototype`. Capacidades mínimas: só eventos; os diálogos de arquivo são comandos próprios.
+- **Conteúdo do disco é dado, não código:** nomes, caminhos e textos só entram na página via `textContent`. A pré-visualização usa `blob:` só para imagem/áudio/vídeo, e SVG/HTML **não** são renderizados (o texto aparece como texto puro).
+
+### Problemas encontrados e corrigidos nesta revisão
+1. **Escalada de privilégio pelo helper elevado (grave).** Rodando como root, o helper aceitava qualquer caminho: a interface (ou um bug/XSS nela) poderia abrir `/etc/shadow` e lê-lo pela pré-visualização, exportar para `/etc/cron.d` ou carregar sessões de arquivos do sistema. Correção, aplicada no lado privilegiado:
+   - Elevado, `open` só aceita **dispositivos de bloco**.
+   - Destino de exportação, pasta da sessão salva e arquivo de sessão carregado precisam **pertencer ao usuário** que pediu (`PKEXEC_UID`/`SUDO_UID`).
+   - Testado com elevação simulada: imagem recusada, `/etc/passwd` recusado como sessão, sessão de outro dono recusada.
+2. **Arquivo temporário da sessão** era aberto com `create+truncate`. Agora usa `create_new` (com `O_NOFOLLOW`, 0600) e só então `rename`. Um destino que exista e não seja arquivo comum é recusado.
+3. **Vazamento de pedidos pendentes** quando o helper não respondia a tempo. A entrada agora é removida no timeout.
+4. **Ponte de desenvolvimento** (`app/dev/bridge.py`, só para testar a UI num navegador, nunca distribuída). Ela aceitava POST de qualquer página (CSRF/DNS rebinding em 127.0.0.1). Agora exige `Host` local e o cabeçalho `X-RK-Dev`, que força um preflight que ela não responde.
+5. **A interface reaproveitava o helper elevado para abrir imagens.** Agora troca de helper conforme o tipo de fonte.
+
+### Testes ponta a ponta (disco GPT com NTFS + FAT32 + exFAT, 220 MB)
+- Fluxo completo na interface (via ponte de desenvolvimento): escolher a imagem, varredura rápida + profunda, resultados por tipo e por pasta, pré-visualização de PNG, selecionar tudo, recuperar. **68/68 arquivos idênticos** (SHA-256) aos originais. Sessão salva com modo 0600.
+- **Pausa/parada e retomada:** parado em 56 MB do carving, salvo, carregado num **novo processo** e continuado → 80 itens, igual à varredura sem interrupção.
+- O binário Tauri real compila e abre a janela sem erros. Ao fechar, o helper também encerra.
+
+### Não verificado / pendente
+- **`pkexec` real (root) não foi testado**, porque exige a senha do usuário. As restrições do modo elevado foram testadas simulando `PKEXEC_UID`. Também falta um arquivo de política polkit próprio no pacote.
+- O caminho do helper vem da pasta do executável. Num pacote instalado em pasta só do root, tudo bem. No AppImage, o `pkexec` executaria um binário de um ponto de montagem do usuário: avaliar ao empacotar.
+- Windows: a GUI não foi compilada nem testada. Lá o app inteiro precisa rodar como administrador.
+- O fluxo dentro da janela Tauri real (WebKitGTK) não foi clicado de ponta a ponta. Foi testado o mesmo HTML/JS num navegador, com o helper real.
+
+## Fase 1 — pacotes (2026-12-14)
+
+### Gerado e verificado
+- **.deb** (`app/build-packages.sh deb`): `recuperakit` e `rk-helper` em `/usr/bin`, mais a política polkit `dev.recuperakit.helper`.
+  - Todos os arquivos pertencem ao root. Não há setuid nem nada gravável por todos (conferido com `dpkg-deb -c` e `find`).
+  - Ambos os binários são **PIE, RELRO completo, BIND_NOW**, com pilha não executável.
+- **Política polkit própria:** `exec.path=/usr/bin/rk-helper`, sempre `auth_admin`, nunca `auth_admin_keep`. A senha é pedida a cada início, e a mensagem do pedido explica que a leitura é só leitura. Sem setuid: a elevação existe só enquanto o helper roda.
+- O app e o helper extraídos do pacote abrem e respondem ao protocolo.
+
+### Decisões de segurança
+- **AppImage não eleva.** O binário de um AppImage vem de um arquivo que o próprio usuário pode alterar. Rodá-lo como root via `pkexec` deixaria um malware sem privilégios trocar o helper e ganhar root quando a senha fosse digitada. No AppImage, só imagens de disco (ou o app rodado pelo próprio administrador). Para ler discos, use o .deb.
+- O identificador do app mudou para `dev.recuperakit.desktop` antes de qualquer instalação, para não mudar a pasta de dados depois.
+
+### Não feito / não verificado
+- **Instalador e portátil Windows (NSIS) não foram gerados:** exigem compilar no Windows (a CI tem runner Windows; falta o job de empacotamento). **Assinatura de código** exige um certificado do projeto.
+- O .deb **não foi instalado no sistema** (exige root). Foi verificado extraindo o pacote. O `pkexec` real com a política instalada continua sem teste.
+
+### AppImage (2026-12-14, com autorização para baixar as ferramentas)
+- Gerado (85 MiB, com 198 bibliotecas embutidas). Abre sem erros. Contém `recuperakit` e `rk-helper`, sem setuid.
+- **Recusa de elevação** extraída para `check_elevation()`, com teste automático. Com `APPIMAGE` definido, pedir elevação dá erro, e imagens de disco continuam funcionando sem elevação.
+- **Cadeia de suprimentos do empacotamento.** O Tauri baixou do GitHub, por HTTPS, sem verificar assinatura:
+
+  | Ferramenta | Origem | SHA-256 |
+  |---|---|---|
+  | AppRun-x86_64 | tauri-apps/binary-releases, tag `apprun-old` | `f30140a4…73fb4f` |
+  | linuxdeploy-x86_64 | tauri-apps/binary-releases, tag `linuxdeploy-07333c6` | `36a2d7e2…7f5c62` |
+  | linuxdeploy-plugin-appimage | linuxdeploy/linuxdeploy-plugin-appimage, tag **`continuous`** (não fixada) | `31e9f25d…c1b098` |
+
+  - **Risco:** a tag `continuous` muda com o tempo, então builds futuros podem usar outro binário. **Mitigação pendente:** na CI, baixar essas ferramentas uma vez, conferir com os hashes acima e guardá-las em cache, falhando se mudarem.
+- O AppImage herda bibliotecas da máquina de build (WebKitGTK etc.). Atualizações de segurança delas **só chegam ao usuário num novo AppImage**. Por isso o .deb, que usa as bibliotecas do sistema, é o pacote recomendado.
+
+## Fase 2 — ext2/3/4 e FAT12/16 (2026-12-14)
+
+### O que foi verificado
+- **Imagens de teste realistas:** a exclusão é feita pelo driver do kernel (montagem via udisks), não pelo `debugfs`. O `debugfs` apaga sem passar pelo journal e sem zerar extents, e a métrica antiga não representava um disco real.
+- **Fuzzing por mutação** estendido a FAT12, FAT16, ext2, ext3 e ext4. Nas imagens ext, metade das mutações mira o volume inteiro, onde ficam o journal e as tabelas de inodes.
+- **Somente leitura:** o analisador só usa `BlockSource` (sem escrita); `check_readonly.sh` roda sobre as imagens novas.
+
+### Resultado dos testes (código final)
+- Suíte completa em release: todos os testes passaram.
+- Fuzzing: **10.000 execuções (1.000 por imagem, 10 imagens), 0 pânicos, 0 travamentos** (113 s).
+- `check_readonly.sh`: 15 imagens, 0 falhas.
+
+### Problemas encontrados e corrigidos na revisão manual
+1. **Laço quase infinito no mapa de blocos (ext2/3).** Um bloco indireto apontando para si mesmo, em posições contíguas, se fundia num único trecho e escapava do teto de trechos. Um inode hostil faria ~10⁹ iterações. Agora o percurso para no tamanho do arquivo e em 2²⁴ ponteiros. Teste hostil (inode com 256 TiB e indiretos autorreferentes): termina em 0,01 s, e o arquivo sai como "provavelmente sobrescrito", sem conteúdo.
+2. **Árvore de extents com filhos repetidos** multiplicava as leituras até o limite de profundidade. Agora há um teto de 100 mil blocos de metadados por arquivo.
+3. **Superbloco declarando milhões de grupos:** alocava centenas de MB. Agora o número de grupos fica limitado ao tamanho real da fonte.
+4. **Conferência de alocação** de arquivos enormes: agora tem teto de 2²² blocos por arquivo (acima disso, confiança "média").
+
+### Riscos residuais
+- **Nomes vindos de cópias do journal:** um bloco de diretório pode ter sido reaproveitado por outra pasta. Para o bloco 0, a entrada "." precisa apontar para o próprio diretório. Nos demais blocos não há essa garantia, então um nome pode, raramente, aparecer na pasta errada. O conteúdo continua correto, porque vem do inode.
+- **Blocos "escapados" do journal** (flag ESCAPE) são ignorados, em vez de restaurados.
+- Inline data maior que 60 bytes (parte num atributo estendido) sai com confiança baixa e conteúdo parcial.
+- Os checksums (`metadata_csum`, jbd2 v3) **não são validados**. Uma cópia corrompida do journal pode gerar conteúdo errado; a confiança considera só a alocação.
+
+## Windows e Linux iguais (2026-12-14)
+
+### Corrigido
+- **A interface travava ao abrir qualquer seletor de arquivo** (imagem, sessão, pasta de destino). Os comandos usavam a API bloqueante do diálogo na thread principal. Agora são `command(async)`, e `helper_start` espera a senha fora da thread da janela. Verificado com a janela real em tela virtual: os seletores abrem e a thread principal continua livre.
+- **Corrida em `helper_start`:** a thread de um helper antigo, ao terminar, podia apagar o helper novo. Agora cada helper tem uma geração. Dois pedidos de elevação simultâneos são recusados (antes abririam duas janelas de senha).
+- **Pedido pendente vazava** quando o helper não estava iniciado.
+- **Clone limpo não compilava:** o `rk-helper` exigido pelo Tauri está no `.gitignore`. Ele passou para `tauri.bundle.conf.json`, usado só no empacotamento.
+- **Fuzz "lento demais" no ext2 era do próprio teste:** buscava no `HashMap` do patch a cada byte lido. Corrigido. A pior iteração caiu para 1,3 s em release, e as 1.650 execuções passam sem pânico. Os analisadores agora compilam com `opt-level=2` também em `cargo test`, mantendo as verificações de overflow.
+- **clippy e rustfmt** limpos (eram cerca de 30 erros). O MSRV subiu para 1.87, que o código já exigia.
+
+### Windows agora faz o mesmo que o Linux
+- **Elevação só do helper, pelo UAC** (`app/src-tauri/src/elevate_win.rs`), como o `pkexec`. Um processo elevado não herda a entrada/saída, então a interface cria **dois pipes nomeados antes** de pedir a elevação:
+  - nome aleatório de 128 bits e `FILE_FLAG_FIRST_PIPE_INSTANCE`: ninguém criou o nome antes;
+  - uma instância e `PIPE_REJECT_REMOTE_CLIENTS`: só um cliente, e local;
+  - o PID do cliente tem de ser o do processo que o UAC iniciou, senão a conexão é descartada;
+  - o helper aceita só `--pipe rk-<32 hex>`.
+- **Dono do processo elevado** (`rk_block::Owner`): uid de `PKEXEC_UID`/`SUDO_UID` no Linux e, no Windows, o SID do usuário da interface (o processo servidor do pipe). Destinos, pastas de sessão e sessões carregadas precisam pertencer a ele. Os arquivos criados passam a ele (`lchown` no Linux; `SetSecurityInfo` com `SeRestorePrivilege` no Windows, sem seguir pontos de reparse).
+- **Exportar de um disco no Windows** (antes sempre recusado): fonte e destino são resolvidos até os discos físicos (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`; o destino via `GetFinalPathNameByHandleW`, que atravessa junções, `subst` e pontos de montagem). Na dúvida, recusa: pasta de rede, disco virtual (VHD, Espaços de Armazenamento) ou consulta que falhe.
+- **Lista de discos sem administrador**, com modelo, série, removível e SSD/HDD, como no Linux (consultas com acesso 0, que não leem dados).
+- O helper não abre janela de console. O instalador NSIS é **por máquina**, em pasta protegida (equivalente ao .deb).
+
+### Verificado
+- Linux: `cargo test --workspace` todo verde; recuperação 100% em NTFS, exFAT, FAT12/16/32 e ext3/4; carving 12/12 e 18/18; nenhuma imagem alterada.
+- Windows (compilação cruzada `x86_64-pc-windows-gnu`, executada no Wine 10): todos os testes unitários e de integração passam, e o `rk.exe` recupera **exatamente o mesmo** que no Linux. A elevação por pipe funcionou de ponta a ponta com o `rk-helper.exe` real: pipes, PID conferido, helper reconhecido como elevado, regra "elevado só abre discos" e encerramento quando a interface fecha o canal.
+- clippy (`-D warnings`) limpo para os alvos Linux e Windows.
+
+### Não verificado (exige Windows real)
+- Pedido de UAC real, leitura de `\\.\PhysicalDriveN` e a verificação de mesmo disco com discos de verdade. O Wine simula discos, ignora o "runas" e não modela dono de arquivo, então a **recusa de pasta de outro usuário** não pôde ser exercitada.
+- A interface (WebView2) no Windows. O instalador foi gerado e inspecionado, mas não executado.
+- O instalador não é assinado: o Windows mostrará o aviso do SmartScreen.
+
+## Nome MasterRecover e tela Sobre (2026-12-14)
+- Nome do produto, identificador (`dev.masterrecover.desktop`), executável (`masterrecover`), pacote (`master-recover`) e ação polkit (`dev.masterrecover.helper`) trocados **antes de qualquer instalação**, para não haver pasta de dados ou política antigas. A política continua com `exec.path=/usr/bin/rk-helper` e `auth_admin`.
+- Sessões salvas passam a usar a extensão `.mrsession`.
+- Ícones gerados a partir da arte da marca (só o escudo, legível em 16–32 px). A tela "Sobre" usa a arte completa como marca d'água, carregada do próprio pacote (`img-src 'self'`, sem mudança na CSP). A única permissão nova da janela é `core:app:allow-version`, só leitura da versão.
+- Licença alinhada ao repositório: MIT.
