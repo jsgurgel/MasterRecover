@@ -25,6 +25,7 @@ use tauri_plugin_dialog::DialogExt;
 
 /// Comandos que a interface pode repassar ao helper (lista fechada).
 const ALLOWED: &[&str] = &[
+    "set_lang",
     "list_disks",
     "open",
     "scan",
@@ -274,25 +275,38 @@ fn pick_folder(app: AppHandle) -> Option<String> {
     app.dialog().file().blocking_pick_folder().map(|p| p.to_string())
 }
 
+/// Textos dos diálogos no idioma da interface: `names[i]` substitui o texto padrão `i`
+/// (curto e sem quebras; o resto é ignorado).
+fn label(names: &Option<Vec<String>>, i: usize, default: &str) -> String {
+    names
+        .as_ref()
+        .and_then(|n| n.get(i))
+        .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
 #[tauri::command(async)]
-fn pick_file(app: AppHandle, kind: String) -> Option<String> {
+fn pick_file(app: AppHandle, kind: String, names: Option<Vec<String>>) -> Option<String> {
     let d = app.dialog().file();
     let d = match kind.as_str() {
         "image" => d
-            .add_filter("Imagens de disco", &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01"])
-            .add_filter("Todos os arquivos", &["*"]),
-        "session" => d.add_filter("Sessão do MasterRecover", &["mrsession"]),
+            .add_filter(label(&names, 0, "Imagens de disco"), &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01"])
+            .add_filter(label(&names, 1, "Todos os arquivos"), &["*"]),
+        "session" => d.add_filter(label(&names, 0, "Sessão do MasterRecover"), &["mrsession"]),
         _ => d,
     };
     d.blocking_pick_file().map(|p| p.to_string())
 }
 
 #[tauri::command(async)]
-fn save_file(app: AppHandle) -> Option<String> {
+fn save_file(app: AppHandle, names: Option<Vec<String>>) -> Option<String> {
+    // O nome sugerido vira só um nome de arquivo (sem pastas).
+    let file = label(&names, 1, "recuperacao").replace(['/', '\\', ':'], "_");
     app.dialog()
         .file()
-        .add_filter("Sessão do MasterRecover", &["mrsession"])
-        .set_file_name("recuperacao.mrsession")
+        .add_filter(label(&names, 0, "Sessão do MasterRecover"), &["mrsession"])
+        .set_file_name(format!("{file}.mrsession"))
         .blocking_save_file()
         .map(|p| p.to_string())
 }

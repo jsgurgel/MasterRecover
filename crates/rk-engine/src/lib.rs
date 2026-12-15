@@ -292,6 +292,10 @@ impl Engine {
                 })).collect::<Vec<_>>() }),
                 Err(e) => err(format!("não foi possível listar discos: {e}")),
             },
+            "set_lang" => {
+                rk_core::i18n::set_lang(rk_core::i18n::Lang::parse(s_str(req, "lang").unwrap_or("")));
+                json!({ "ok": true, "lang": rk_core::i18n::lang().code() })
+            }
             "open" => self.open(req),
             "status" => self.status(),
             "children" => self.children(req),
@@ -428,7 +432,7 @@ impl Engine {
                         if let Some(e) = r.entries.first() {
                             let mut rw = row(Gid::Vol(vi, 0), e, e.name.clone());
                             if let Some(o) = rw.as_object_mut() {
-                                o.insert("name".into(), json!(format!("{} — {}", v.label, v.fs)));
+                                o.insert("name".into(), json!(format!("{} — {}", rk_core::i18n::tr(&v.label), rk_core::i18n::tr(&v.fs))));
                             }
                             out.push(rw);
                         }
@@ -596,6 +600,9 @@ impl Engine {
         let csv = s_str(req, "format") == Some("csv");
         let keep = entry_filter(req);
         let mut rows = Vec::new();
+        // Poucos rótulos fixos: traduz cada um uma vez só.
+        let mut memo: std::collections::HashMap<&'static str, String> = std::collections::HashMap::new();
+        let mut label = |k: &'static str| memo.entry(k).or_insert_with(|| rk_core::i18n::tr(k)).clone();
         let mut add = |res: &ScanResult| {
             let keep = keep.for_result(res);
             for e in res.entries.iter().filter(|e| keep(e)) {
@@ -603,9 +610,9 @@ impl Engine {
                     path: res.path_of(e.id).join("/"),
                     size: e.size,
                     mtime: e.mtime,
-                    origin: e.origin.label().into(),
-                    confidence: e.confidence.label().into(),
-                    category: category(&e.name).into(),
+                    origin: label(e.origin.label()),
+                    confidence: label(e.confidence.label()),
+                    category: label(category(&e.name)),
                 });
             }
         };
@@ -626,14 +633,24 @@ impl Engine {
                 model: o.info.model.clone(),
                 size: o.info.len_bytes,
                 generated: now,
-                volumes: s.volumes.iter().map(|v| (v.label.clone(), v.fs.clone())).collect(),
-                warnings: s.volumes.iter().filter_map(|v| v.result.as_ref()).flat_map(|r| r.warnings.iter().cloned()).take(50).collect(),
+                volumes: s.volumes.iter().map(|v| (rk_core::i18n::tr(&v.label), rk_core::i18n::tr(&v.fs))).collect(),
+                warnings: s
+                    .volumes
+                    .iter()
+                    .filter_map(|v| v.result.as_ref())
+                    .flat_map(|r| r.warnings.iter().map(|w| rk_core::i18n::tr(w)))
+                    .take(50)
+                    .collect(),
                 app_version: env!("CARGO_PKG_VERSION").into(),
             };
             rk_core::report::html(&meta, &rows)
         };
-        let name =
-            format!("relatorio-masterrecover-{}.{}", rk_core::report::utc(now).replace([' ', ':'], "-"), if csv { "csv" } else { "html" });
+        let name = format!(
+            "{}-{}.{}",
+            rk_core::i18n::tr("relatorio-masterrecover"),
+            rk_core::report::utc(now).replace([' ', ':'], "-"),
+            if csv { "csv" } else { "html" }
+        );
         match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone() }) {
             Ok(p) => json!({ "ok": true, "path": display_path(&p), "rows": rows.len() }),
             Err(e) => err(e.to_string()),

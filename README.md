@@ -93,6 +93,15 @@ UTF-8 com BOM, como o Excel em pt-BR espera). Nomes vindos do disco são tratado
 hostis: no HTML todo texto é escapado e a página proíbe scripts (CSP); no CSV, células que
 começariam uma fórmula recebem um apóstrofo.
 
+## Idiomas
+
+Português (Brasil), inglês e espanhol. O idioma segue o do sistema e pode ser trocado no
+seletor do topo, a qualquer momento (a escolha fica salva). Datas, números e tamanhos usam
+o formato do idioma. As mensagens do motor (erros, avisos, nomes de volumes e partições) e
+o relatório HTML/CSV também saem no idioma escolhido: o motor escreve em português e o
+helper traduz na saída pela tabela de `crates/rk-core/src/i18n.rs`; os textos da interface
+ficam em `app/ui/i18n.js`.
+
 ## Busca
 
 A busca da lista procura no nome do arquivo e no caminho da pasta, sem diferenciar

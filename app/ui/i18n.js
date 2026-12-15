@@ -1,0 +1,280 @@
+// MasterRecover — idiomas da interface (pt-BR, en, es).
+// O texto em português é a chave; DICT[chave] = [inglês, espanhol]. "{nome}" marca um valor
+// trocado em t(); "{}" (só em mensagens de erro do aplicativo) é uma parte variável.
+// As mensagens do motor (erros, avisos, nomes de volume) já chegam traduzidas pelo helper.
+"use strict";
+
+const LANGS = { "pt-BR": "Português", en: "English", es: "Español" };
+
+function detectLang() {
+  let saved = null;
+  try { saved = localStorage.getItem("lang"); } catch { /* sem armazenamento */ }
+  if (saved && LANGS[saved]) return saved;
+  const nav = (navigator.language || "pt-BR").toLowerCase();
+  if (nav.startsWith("en")) return "en";
+  if (nav.startsWith("es")) return "es";
+  return "pt-BR";
+}
+
+let LANG = detectLang();
+
+function setLang(code) {
+  LANG = LANGS[code] ? code : "pt-BR";
+  try { localStorage.setItem("lang", LANG); } catch { /* sem armazenamento */ }
+}
+
+function locale() { return LANG === "en" ? "en-US" : LANG === "es" ? "es-ES" : "pt-BR"; }
+
+const DICT = {
+  // ---- tela inicial (index.html)
+  "Etapas": ["Steps", "Pasos"],
+  "1 · Escolher local": ["1 · Choose location", "1 · Elegir ubicación"],
+  "2 · Procurar": ["2 · Search", "2 · Buscar"],
+  "3 · Escolher e salvar": ["3 · Choose and save", "3 · Elegir y guardar"],
+  "Salvar sessão…": ["Save session…", "Guardar sesión…"],
+  "Nova recuperação": ["New recovery", "Nueva recuperación"],
+  "Sobre": ["About", "Acerca de"],
+  "Idioma": ["Language", "Idioma"],
+  "Onde estavam os arquivos que você perdeu?": ["Where were the files you lost?", "¿Dónde estaban los archivos que perdió?"],
+  "Escolha o disco, pendrive ou cartão. Nada será gravado nele: o MasterRecover só lê.":
+    ["Choose the disk, USB drive or memory card. Nothing will be written to it: MasterRecover only reads.",
+      "Elija el disco, pendrive o tarjeta. No se escribirá nada en él: MasterRecover solo lee."],
+  "Importante:": ["Important:", "Importante:"],
+  "até terminar, não copie, instale nem salve nada no disco que você quer recuperar. Cada gravação pode apagar de vez os arquivos perdidos.":
+    ["until you are done, do not copy, install or save anything on the disk you want to recover. Every write can erase the lost files for good.",
+      "hasta terminar, no copie, instale ni guarde nada en el disco que quiere recuperar. Cada escritura puede borrar para siempre los archivos perdidos."],
+  "Discos e unidades": ["Disks and drives", "Discos y unidades"],
+  "Procurando discos…": ["Looking for disks…", "Buscando discos…"],
+  "Arquivo de imagem de disco": ["Disk image file", "Archivo de imagen de disco"],
+  ".img, .dd, .raw, .iso, .vhdx, .E01 — a forma mais segura para discos com defeito":
+    [".img, .dd, .raw, .iso, .vhdx, .E01 — the safest way for failing disks", ".img, .dd, .raw, .iso, .vhdx, .E01 — la forma más segura para discos con fallos"],
+  "Continuar uma recuperação salva": ["Continue a saved recovery", "Continuar una recuperación guardada"],
+  "Abra um arquivo .mrsession": ["Open a .mrsession file", "Abra un archivo .mrsession"],
+  "Fazer também a varredura profunda (procura arquivos pelo conteúdo; mais demorada)":
+    ["Also run the deep scan (finds files by their content; takes longer)", "Hacer también el análisis profundo (busca archivos por su contenido; tarda más)"],
+  "Procurando arquivos…": ["Searching for files…", "Buscando archivos…"],
+  "Pausar": ["Pause", "Pausar"],
+  "Parar": ["Stop", "Detener"],
+  "Ver resultados": ["See results", "Ver resultados"],
+  "Por tipo": ["By type", "Por tipo"],
+  "Por pasta": ["By folder", "Por carpeta"],
+  "Buscar por nome ou pasta…": ["Search by name or folder…", "Buscar por nombre o carpeta…"],
+  "Buscar por nome ou pasta": ["Search by name or folder", "Buscar por nombre o carpeta"],
+  "Palavras em qualquer ordem; maiúsculas e acentos não importam. \"trecho exato\", -excluir, * como curinga (ex.: ferias *.jpg -tmp)":
+    ["Words in any order; case and accents do not matter. \"exact phrase\", -exclude, * as wildcard (e.g. holiday *.jpg -tmp)",
+      "Palabras en cualquier orden; mayúsculas y acentos no importan. \"frase exacta\", -excluir, * como comodín (ej.: vacaciones *.jpg -tmp)"],
+  "Só excluídos": ["Deleted only", "Solo eliminados"],
+  "Qualquer estado": ["Any condition", "Cualquier estado"],
+  "Ótima ou parcial": ["Excellent or partial", "Excelente o parcial"],
+  "Só ótima": ["Excellent only", "Solo excelente"],
+  "Selecionar todos visíveis": ["Select all visible", "Seleccionar todos los visibles"],
+  "Nome": ["Name", "Nombre"],
+  "Tamanho": ["Size", "Tamaño"],
+  "Data": ["Date", "Fecha"],
+  "Estado": ["Condition", "Estado"],
+  "Arquivos encontrados": ["Files found", "Archivos encontrados"],
+  "Pré-visualização": ["Preview", "Vista previa"],
+  "Selecione um arquivo para ver aqui.": ["Select a file to see it here.", "Seleccione un archivo para verlo aquí."],
+  "Lista dos arquivos encontrados (com os filtros atuais) em HTML ou CSV":
+    ["List of the files found (with the current filters) as HTML or CSV", "Lista de los archivos encontrados (con los filtros actuales) en HTML o CSV"],
+  "Relatório…": ["Report…", "Informe…"],
+  "Recuperar…": ["Recover…", "Recuperar…"],
+  "OK": ["OK", "Aceptar"],
+  "Versão": ["Version", "Versión"],
+  "Recupera arquivos excluídos em Windows e Linux e, pela varredura profunda, arquivos de discos formatados ou com partições perdidas.":
+    ["Recovers deleted files on Windows and Linux and, with the deep scan, files from formatted disks or lost partitions.",
+      "Recupera archivos eliminados en Windows y Linux y, con el análisis profundo, archivos de discos formateados o con particiones perdidas."],
+  "Somente leitura: nada é gravado no disco que você quer recuperar.":
+    ["Read-only: nothing is written to the disk you want to recover.", "Solo lectura: no se escribe nada en el disco que quiere recuperar."],
+  "Sistemas de arquivos: NTFS, FAT12/16/32, exFAT e ext2/3/4.": ["File systems: NTFS, FAT12/16/32, exFAT and ext2/3/4.", "Sistemas de archivos: NTFS, FAT12/16/32, exFAT y ext2/3/4."],
+  "Varredura profunda: encontra fotos, vídeos, documentos e outros arquivos pelo conteúdo.":
+    ["Deep scan: finds photos, videos, documents and other files by their content.", "Análisis profundo: encuentra fotos, vídeos, documentos y otros archivos por su contenido."],
+  "Analista / Desenvolvedor": ["Analyst / Developer", "Analista / Desarrollador"],
+  "© 2026 Jairo dos Santos Gurgel. Software livre sob a Licença MIT.": ["© 2026 Jairo dos Santos Gurgel. Free software under the MIT License.", "© 2026 Jairo dos Santos Gurgel. Software libre bajo la Licencia MIT."],
+  "Fechar": ["Close", "Cerrar"],
+
+  // ---- categorias, origem e estado
+  "Todos": ["All", "Todos"],
+  "Fotos": ["Photos", "Fotos"],
+  "Documentos": ["Documents", "Documentos"],
+  "Vídeos": ["Videos", "Vídeos"],
+  "Áudio": ["Audio", "Audio"],
+  "Compactados": ["Archives", "Comprimidos"],
+  "E-mails": ["E-mails", "Correos"],
+  "Outros": ["Other", "Otros"],
+  "Existente": ["Existing", "Existente"],
+  "Excluído": ["Deleted", "Eliminado"],
+  "Excluído (pasta perdida)": ["Deleted (lost folder)", "Eliminado (carpeta perdida)"],
+  "Achado pelo conteúdo": ["Found by content", "Encontrado por contenido"],
+  "Ótima chance": ["Excellent chance", "Muy probable"],
+  "Pode estar danificado": ["May be damaged", "Puede estar dañado"],
+  "Provavelmente sobrescrito": ["Probably overwritten", "Probablemente sobrescrito"],
+  "Caminho": ["Path", "Ruta"],
+  "Origem": ["Origin", "Origen"],
+
+  // ---- passo 1
+  "Nenhum disco encontrado.": ["No disks found.", "No se encontraron discos."],
+  "Removível": ["Removable", "Extraíble"],
+  "Pedirá permissão de administrador": ["Will ask for administrator permission", "Pedirá permiso de administrador"],
+  "Copiar para imagem…": ["Copy to image…", "Copiar a imagen…"],
+  "Para discos com defeito: copia tudo para um arquivo, pulando setores ruins, e recupera da cópia":
+    ["For failing disks: copies everything to a file, skipping bad sectors, and recovers from the copy",
+      "Para discos con fallos: copia todo a un archivo, saltando los sectores dañados, y recupera desde la copia"],
+  "Não foi possível listar os discos: {e}": ["Could not list the disks: {e}", "No se pudieron listar los discos: {e}"],
+  "Escolha uma pasta em OUTRO disco, com pelo menos {size} livres. Se a cópia for interrompida, escolha a mesma pasta depois para continuar de onde parou.":
+    ["Choose a folder on ANOTHER disk with at least {size} free. If the copy is interrupted, choose the same folder later to continue where it stopped.",
+      "Elija una carpeta en OTRO disco con al menos {size} libres. Si la copia se interrumpe, elija la misma carpeta después para continuar donde se quedó."],
+  "disco": ["disk", "disco"],
+  "Imagens de disco": ["Disk images", "Imágenes de disco"],
+  "Todos os arquivos": ["All files", "Todos los archivos"],
+  "Sessão do MasterRecover": ["MasterRecover session", "Sesión de MasterRecover"],
+  "recuperacao": ["recovery", "recuperacion"],
+
+  // ---- passo 2
+  "Copiando o disco para uma imagem…": ["Copying the disk to an image…", "Copiando el disco a una imagen…"],
+  "{n} volume(s)": ["{n} volume(s)", "{n} volumen(es)"],
+  "Este é um SSD ou memória flash. Se o TRIM estiver ativo, o próprio disco pode ter apagado o conteúdo dos arquivos excluídos. Os nomes podem aparecer, mas o conteúdo pode vir zerado.":
+    ["This is an SSD or flash memory. If TRIM is active, the disk itself may have erased the content of deleted files. The names may show up, but the content may come back as zeros.",
+      "Es un SSD o memoria flash. Si TRIM está activo, el propio disco puede haber borrado el contenido de los archivos eliminados. Los nombres pueden aparecer, pero el contenido puede venir en ceros."],
+  "{n} h ligado": ["{n} h powered on", "{n} h encendido"],
+  "{n}% da vida útil usada": ["{n}% of lifetime used", "{n}% de la vida útil usada"],
+  "Saúde do disco (SMART): sem problemas aparentes": ["Disk health (SMART): no apparent problems", "Salud del disco (SMART): sin problemas aparentes"],
+  "Varredura rápida: volume {i} de {n}": ["Quick scan: volume {i} of {n}", "Análisis rápido: volumen {i} de {n}"],
+  "Remontando pastas de volumes formatados…": ["Rebuilding folders of formatted volumes…", "Reconstruyendo carpetas de volúmenes formateados…"],
+  "Varredura profunda: {pct}% ({done} de {total})": ["Deep scan: {pct}% ({done} of {total})", "Análisis profundo: {pct}% ({done} de {total})"],
+  "leitura rápida": ["fast read", "lectura rápida"],
+  "áreas puladas": ["skipped areas", "áreas saltadas"],
+  "setor a setor": ["sector by sector", "sector a sector"],
+  "Passada {n} ({pass}): copiados {done} de {total}": ["Pass {n} ({pass}): copied {done} of {total}", "Pasada {n} ({pass}): copiados {done} de {total}"],
+  "ilegíveis {n}": ["unreadable {n}", "ilegibles {n}"],
+  "Cópia interrompida": ["Copy interrupted", "Copia interrumpida"],
+  "Cópia concluída": ["Copy finished", "Copia terminada"],
+  "Copiados {done} de {total}.": ["Copied {done} of {total}.", "Copiados {done} de {total}."],
+  "{n} ilegíveis (ficaram zerados na imagem).": ["{n} unreadable (left as zeros in the image).", "{n} ilegibles (quedaron en ceros en la imagen)."],
+  "Imagem: {p}": ["Image: {p}", "Imagen: {p}"],
+  "Mapa: {p}": ["Map: {p}", "Mapa: {p}"],
+  "escolha a mesma pasta para continuar a cópia.": ["choose the same folder to continue the copy.", "elija la misma carpeta para continuar la copia."],
+  "Agora a recuperação será feita a partir da imagem, sem mexer mais no disco.":
+    ["The recovery will now be done from the image, without touching the disk again.", "Ahora la recuperación se hará desde la imagen, sin tocar más el disco."],
+  "Não foi possível copiar o disco": ["Could not copy the disk", "No se pudo copiar el disco"],
+  "erro desconhecido": ["unknown error", "error desconocido"],
+  "Pausado. Você pode salvar a sessão e continuar depois.": ["Paused. You can save the session and continue later.", "En pausa. Puede guardar la sesión y continuar después."],
+  "Continuar": ["Continue", "Continuar"],
+  "Varredura interrompida": ["Scan interrupted", "Análisis interrumpido"],
+  "Varredura concluída": ["Scan finished", "Análisis terminado"],
+  "Os resultados até aqui estão disponíveis. Salve a sessão para continuar depois.":
+    ["The results so far are available. Save the session to continue later.", "Los resultados hasta ahora están disponibles. Guarde la sesión para continuar después."],
+  "Erro na varredura": ["Scan error", "Error en el análisis"],
+  "O processo de leitura foi encerrado": ["The reading process ended", "El proceso de lectura terminó"],
+  "Abra o disco novamente. Se salvou a sessão, você pode continuar dela.":
+    ["Open the disk again. If you saved the session, you can continue from it.", "Abra el disco de nuevo. Si guardó la sesión, puede continuar desde ella."],
+
+  // ---- passo 3
+  "Erro: {e}": ["Error: {e}", "Error: {e}"],
+  "Selecionar {name}": ["Select {name}", "Seleccionar {name}"],
+  "{n} arquivo(s)": ["{n} file(s)", "{n} archivo(s)"],
+  "{n} arquivo(s) selecionado(s) · {size}": ["{n} file(s) selected · {size}", "{n} archivo(s) seleccionado(s) · {size}"],
+  "Nenhum arquivo selecionado": ["No file selected", "Ningún archivo seleccionado"],
+  "Carregando…": ["Loading…", "Cargando…"],
+  "Pré-visualização de {name}": ["Preview of {name}", "Vista previa de {name}"],
+  "A imagem não pôde ser exibida: o conteúdo pode estar danificado.": ["The image could not be shown: the content may be damaged.", "No se pudo mostrar la imagen: el contenido puede estar dañado."],
+  "Este conteúdo não pôde ser reproduzido: formato sem suporte no visualizador ou arquivo danificado.":
+    ["This content could not be played: format not supported by the viewer or damaged file.", "No se pudo reproducir este contenido: formato no compatible con el visor o archivo dañado."],
+  "Arquivo grande: só o início (16 MiB) é reproduzido na pré-visualização.":
+    ["Large file: only the beginning (16 MiB) is played in the preview.", "Archivo grande: solo se reproduce el inicio (16 MiB) en la vista previa."],
+  "Texto extraído do documento (sem formatação).": ["Text extracted from the document (no formatting).", "Texto extraído del documento (sin formato)."],
+  "Texto extraído do documento (sem formatação), parcial.": ["Text extracted from the document (no formatting), partial.", "Texto extraído del documento (sin formato), parcial."],
+  "(o documento não tem texto legível)": ["(the document has no readable text)", "(el documento no tiene texto legible)"],
+  "Sem pré-visualização para este tipo. Primeiros bytes:": ["No preview for this type. First bytes:", "Sin vista previa para este tipo. Primeros bytes:"],
+  "O conteúdo está todo zerado (comum em SSD com TRIM).": ["The content is all zeros (common on SSDs with TRIM).", "El contenido está todo en ceros (común en SSD con TRIM)."],
+  "Não foi possível ler: {e}": ["Could not read: {e}", "No se pudo leer: {e}"],
+  "Recuperando… não desligue o computador.": ["Recovering… do not turn off the computer.", "Recuperando… no apague el equipo."],
+  "{n} arquivo(s) recuperado(s) ({size}) em:": ["{n} file(s) recovered ({size}) to:", "{n} archivo(s) recuperado(s) ({size}) en:"],
+  "{n} arquivo(s) não puderam ser recuperados:": ["{n} file(s) could not be recovered:", "{n} archivo(s) no se pudieron recuperar:"],
+  "Recuperação concluída": ["Recovery finished", "Recuperación terminada"],
+  "Não foi possível recuperar": ["Could not recover", "No se pudo recuperar"],
+  "Gera a lista dos arquivos encontrados, com os filtros atuais, numa pasta à sua escolha.":
+    ["Creates the list of the files found, with the current filters, in a folder of your choice.", "Genera la lista de los archivos encontrados, con los filtros actuales, en una carpeta a su elección."],
+  "HTML (para ler ou imprimir)": ["HTML (to read or print)", "HTML (para leer o imprimir)"],
+  "CSV (para planilha)": ["CSV (for spreadsheets)", "CSV (para hojas de cálculo)"],
+  "Relatório": ["Report", "Informe"],
+  "Cancelar": ["Cancel", "Cancelar"],
+  "Relatório criado": ["Report created", "Informe creado"],
+  "{n} arquivo(s) listado(s) em {path}": ["{n} file(s) listed in {path}", "{n} archivo(s) listado(s) en {path}"],
+  "Não foi possível criar o relatório": ["Could not create the report", "No se pudo crear el informe"],
+  "Sessão salva": ["Session saved", "Sesión guardada"],
+  "Você pode fechar o programa e continuar depois pelo passo 1, em “Continuar uma recuperação salva”.":
+    ["You can close the program and continue later from step 1, in “Continue a saved recovery”.", "Puede cerrar el programa y continuar después desde el paso 1, en “Continuar una recuperación guardada”."],
+  "Não foi possível salvar a sessão": ["Could not save the session", "No se pudo guardar la sesión"],
+  "A varredura profunda desta sessão não terminou. Continuar de onde parou?":
+    ["The deep scan of this session did not finish. Continue where it stopped?", "El análisis profundo de esta sesión no terminó. ¿Continuar donde se quedó?"],
+  "Agora não": ["Not now", "Ahora no"],
+  "Continuar?": ["Continue?", "¿Continuar?"],
+
+  // ---- erros do próprio aplicativo (início do helper)
+  "no AppImage, discos físicos não podem ser lidos com elevação; instale o pacote .deb ou use uma imagem de disco":
+    ["in the AppImage, physical disks cannot be read with elevation; install the .deb package or use a disk image",
+      "en el AppImage no se pueden leer discos físicos con elevación; instale el paquete .deb o use una imagen de disco"],
+  "não foi possível iniciar o helper: {}": ["could not start the helper: {0}", "no se pudo iniciar el helper: {0}"],
+  "sem canais com o helper": ["no channels to the helper", "sin canales con el helper"],
+  "pasta do aplicativo desconhecida": ["unknown application folder", "carpeta de la aplicación desconocida"],
+  "componente rk-helper não encontrado em {}": ["rk-helper component not found in {0}", "componente rk-helper no encontrado en {0}"],
+  "já há um pedido de acesso em andamento; responda à janela de senha":
+    ["an access request is already in progress; answer the password window", "ya hay una solicitud de acceso en curso; responda a la ventana de contraseña"],
+  "helper reiniciado": ["helper restarted", "helper reiniciado"],
+  "não foi possível criar o canal com o helper: {}": ["could not create the channel to the helper: {0}", "no se pudo crear el canal con el helper: {0}"],
+  "acesso negado: o pedido de permissão de administrador foi recusado":
+    ["access denied: the administrator permission request was refused", "acceso denegado: se rechazó la solicitud de permiso de administrador"],
+  "o Windows não informou o processo do helper": ["Windows did not report the helper process", "Windows no informó el proceso del helper"],
+  "o helper não conectou: {}": ["the helper did not connect: {0}", "el helper no se conectó: {0}"],
+  "o helper terminou antes de conectar": ["the helper ended before connecting", "el helper terminó antes de conectarse"],
+  "outro processo tentou se conectar ao helper; operação cancelada":
+    ["another process tried to connect to the helper; operation cancelled", "otro proceso intentó conectarse al helper; operación cancelada"],
+};
+
+/** Texto no idioma atual, com valores trocados ({nome}). */
+function t(pt, vars) {
+  let s = pt;
+  if (LANG !== "pt-BR") {
+    const tr = DICT[pt];
+    if (tr) s = tr[LANG === "en" ? 0 : 1];
+  }
+  if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  return s;
+}
+
+/** Mensagem de erro do aplicativo: casa com os modelos que têm "{}". */
+function tm(msg) {
+  msg = String(msg == null ? "" : msg);
+  if (LANG === "pt-BR") return msg;
+  if (DICT[msg]) return t(msg);
+  for (const [pt, tr] of Object.entries(DICT)) {
+    const i = pt.indexOf("{}");
+    if (i < 0) continue;
+    const head = pt.slice(0, i), tail = pt.slice(i + 2);
+    if (msg.length >= head.length + tail.length && msg.startsWith(head) && msg.endsWith(tail)) {
+      const part = msg.slice(head.length, msg.length - tail.length);
+      return tr[LANG === "en" ? 0 : 1].replace("{0}", part);
+    }
+  }
+  return msg;
+}
+
+/**
+ * Textos fixos do index.html: elementos com data-i18n (texto) e data-i18n-attr (lista de
+ * atributos). O português original fica guardado no próprio elemento para trocar de novo.
+ */
+function applyStatic() {
+  document.documentElement.lang = LANG;
+  for (const e of document.querySelectorAll("[data-i18n]")) {
+    if (!e.dataset.i18nKey) e.dataset.i18nKey = e.textContent.trim().replace(/\s+/g, " ");
+    e.textContent = t(e.dataset.i18nKey);
+  }
+  for (const e of document.querySelectorAll("[data-i18n-attr]")) {
+    for (const a of e.dataset.i18nAttr.split(",")) {
+      const k = "i18nOrig" + a.replace(/(^|-)(\w)/g, (_, __, c) => c.toUpperCase());
+      if (!(k in e.dataset)) e.dataset[k] = e.getAttribute(a) || "";
+      e.setAttribute(a, t(e.dataset[k]));
+    }
+  }
+}

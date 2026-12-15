@@ -9,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::export::{sanitize_component, ExportError, ExportOptions};
+use crate::i18n::tr;
 
 /// Uma linha do relatório.
 #[derive(Debug, Clone)]
@@ -69,7 +70,12 @@ fn human(n: u64) -> String {
     if i == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", U.get(i).copied().unwrap_or("B")).replace('.', ",")
+        let t = format!("{v:.1} {}", U.get(i).copied().unwrap_or("B"));
+        if crate::i18n::lang() == crate::i18n::Lang::En {
+            t
+        } else {
+            t.replace('.', ",")
+        }
     }
 }
 
@@ -101,7 +107,7 @@ pub fn cell(s: &str) -> String {
 
 pub fn csv(rows: &[Row]) -> String {
     // BOM: o Excel abre UTF-8 com acentos corretos; ";" é o separador do Excel em pt-BR.
-    let mut s = String::from("\u{FEFF}caminho;tamanho_bytes;modificado_utc;origem;estado;categoria\r\n");
+    let mut s = format!("\u{FEFF}{}\r\n", tr("caminho;tamanho_bytes;modificado_utc;origem;estado;categoria"));
     for r in rows {
         let m = r.mtime.map(utc).unwrap_or_default();
         s.push_str(&format!(
@@ -119,18 +125,18 @@ pub fn csv(rows: &[Row]) -> String {
 
 pub fn html(meta: &Meta, rows: &[Row]) -> String {
     let mut s = String::new();
-    s.push_str("<!DOCTYPE html>\n<html lang=\"pt-BR\"><head><meta charset=\"utf-8\">");
+    s.push_str(&format!("<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\">", crate::i18n::lang().code()));
     // Sem scripts, sem recursos externos.
     s.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">");
-    s.push_str("<title>Relatório do MasterRecover</title><style>");
+    s.push_str(&format!("<title>{}</title><style>", esc(&tr("Relatório do MasterRecover"))));
     s.push_str("body{font-family:system-ui,sans-serif;margin:24px;color:#222}h1{font-size:20px}table{border-collapse:collapse;width:100%;font-size:13px}");
     s.push_str("th,td{border-bottom:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}th{background:#f3f3f3;position:sticky;top:0}");
     s.push_str(
         "td.n{text-align:right;white-space:nowrap}.w{background:#fff4e5;border-left:4px solid #e69500;padding:6px 10px;margin:6px 0}",
     );
     s.push_str(".muted{color:#666}dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px}dt{font-weight:600}");
-    s.push_str("</style></head><body>\n<h1>Relatório de recuperação — MasterRecover</h1>\n<dl>");
-    let mut dl = |k: &str, v: &str| s.push_str(&format!("<dt>{}</dt><dd>{}</dd>", esc(k), esc(v)));
+    s.push_str(&format!("</style></head><body>\n<h1>{}</h1>\n<dl>", esc(&tr("Relatório de recuperação — MasterRecover"))));
+    let mut dl = |k: &str, v: &str| s.push_str(&format!("<dt>{}</dt><dd>{}</dd>", esc(&tr(k)), esc(v)));
     dl("Fonte", &meta.source);
     if let Some(m) = &meta.model {
         dl("Modelo", m);
@@ -150,7 +156,11 @@ pub fn html(meta: &Meta, rows: &[Row]) -> String {
     for w in &meta.warnings {
         s.push_str(&format!("<div class=\"w\">{}</div>\n", esc(w)));
     }
-    s.push_str("<h2>Arquivos</h2>\n<table><thead><tr><th>Caminho</th><th>Tamanho</th><th>Modificado (UTC)</th><th>Origem</th><th>Estado</th><th>Tipo</th></tr></thead><tbody>\n");
+    s.push_str(&format!("<h2>{}</h2>\n<table><thead><tr>", esc(&tr("Arquivos"))));
+    for h in ["Caminho", "Tamanho", "Modificado (UTC)", "Origem", "Estado", "Tipo"] {
+        s.push_str(&format!("<th>{}</th>", esc(&tr(h))));
+    }
+    s.push_str("</tr></thead><tbody>\n");
     for r in rows.iter().take(HTML_MAX_ROWS) {
         s.push_str(&format!(
             "<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
@@ -164,12 +174,13 @@ pub fn html(meta: &Meta, rows: &[Row]) -> String {
     }
     s.push_str("</tbody></table>\n");
     if rows.len() > HTML_MAX_ROWS {
-        s.push_str(&format!(
-            "<p class=\"muted\">Mostrando {HTML_MAX_ROWS} de {} arquivos. Gere o relatório em CSV para a lista completa.</p>\n",
-            rows.len()
-        ));
+        let note = tr(&format!("Mostrando {HTML_MAX_ROWS} de {} arquivos. Gere o relatório em CSV para a lista completa.", rows.len()));
+        s.push_str(&format!("<p class=\"muted\">{}</p>\n", esc(&note)));
     }
-    s.push_str("<p class=\"muted\">O MasterRecover só leu o disco de origem; nada foi gravado nele.</p>\n</body></html>\n");
+    s.push_str(&format!(
+        "<p class=\"muted\">{}</p>\n</body></html>\n",
+        esc(&tr("O MasterRecover só leu o disco de origem; nada foi gravado nele."))
+    ));
     s
 }
 

@@ -87,7 +87,9 @@ fn main() {
     let out = Arc::new(Mutex::new(output));
     let send = {
         let out = Arc::clone(&out);
-        move |v: Value| {
+        move |mut v: Value| {
+            // Mensagens no idioma escolhido pela interface (comando set_lang).
+            rk_core::i18n::localize(&mut v);
             let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
             let _ = writeln!(o, "{v}");
             let _ = o.flush();

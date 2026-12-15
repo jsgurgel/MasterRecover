@@ -1,0 +1,543 @@
+//! Tradução das mensagens do motor (pt-BR → inglês e espanhol).
+//!
+//! O código escreve as mensagens em português, como sempre. Na saída para a interface, o
+//! helper passa cada mensagem por [`tr`], que procura um modelo na tabela abaixo. Um modelo
+//! pode ter partes variáveis (`{}`): "não foi possível abrir: {}" casa com "não foi possível
+//! abrir: acesso negado", e a parte variável também é traduzida (mensagens aninhadas). O que
+//! não estiver na tabela sai como veio.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Pt,
+    En,
+    Es,
+}
+
+impl Lang {
+    /// "en", "en-US", "es-419"… → idioma; o resto é português.
+    pub fn parse(s: &str) -> Lang {
+        let s = s.trim().to_ascii_lowercase();
+        if s.starts_with("en") {
+            Lang::En
+        } else if s.starts_with("es") {
+            Lang::Es
+        } else {
+            Lang::Pt
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Pt => "pt-BR",
+            Lang::En => "en",
+            Lang::Es => "es",
+        }
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+/// Idioma das mensagens deste processo (o helper atende uma interface só).
+pub fn set_lang(l: Lang) {
+    CURRENT.store(l as u8, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    match CURRENT.load(Ordering::Relaxed) {
+        1 => Lang::En,
+        2 => Lang::Es,
+        _ => Lang::Pt,
+    }
+}
+
+/// (português, inglês, espanhol). `{}` no português marca uma parte variável; `{0}`, `{1}`
+/// nas traduções dizem onde ela entra.
+const TABLE: &[(&str, &str, &str)] = &[
+    // ---- engine
+    ("nenhuma fonte aberta", "no source is open", "no hay ninguna fuente abierta"),
+    ("comando desconhecido", "unknown command", "comando desconocido"),
+    ("caminho ausente", "path missing", "falta la ruta"),
+    ("caminho inválido", "invalid path", "ruta no válida"),
+    ("destino ausente", "destination missing", "falta el destino"),
+    ("destino inválido: {}", "invalid destination: {0}", "destino no válido: {0}"),
+    ("pasta inválida: {}", "invalid folder: {0}", "carpeta no válida: {0}"),
+    ("é uma pasta", "it is a folder", "es una carpeta"),
+    ("fonte não abriu", "the source did not open", "la fuente no se abrió"),
+    ("item inválido", "invalid item", "elemento no válido"),
+    ("item não encontrado", "item not found", "elemento no encontrado"),
+    ("lista de itens ausente", "item list missing", "falta la lista de elementos"),
+    ("nada para salvar", "nothing to save", "nada que guardar"),
+    ("nó inválido", "invalid node", "nodo no válido"),
+    ("volume inválido", "invalid volume", "volumen no válido"),
+    ("sem carving", "no carving", "sin carving"),
+    ("há uma varredura em andamento", "a scan is in progress", "hay un análisis en curso"),
+    ("há uma varredura ou cópia em andamento", "a scan or copy is in progress", "hay un análisis o una copia en curso"),
+    ("varredura já em andamento", "a scan is already running", "ya hay un análisis en curso"),
+    ("erro interno", "internal error", "error interno"),
+    ("erro interno durante a varredura", "internal error during the scan", "error interno durante el análisis"),
+    ("erro interno durante a cópia", "internal error during the copy", "error interno durante la copia"),
+    ("pedido grande demais", "request too large", "solicitud demasiado grande"),
+    ("JSON inválido", "invalid JSON", "JSON no válido"),
+    ("versão de sessão não suportada", "unsupported session version", "versión de sesión no compatible"),
+    ("sessão corrompida: {}", "corrupted session: {0}", "sesión dañada: {0}"),
+    ("arquivo de sessão inválido ou grande demais", "invalid or too large session file", "archivo de sesión no válido o demasiado grande"),
+    (
+        "a fonte atual não é a mesma da sessão salva (tamanho ou conteúdo diferente)",
+        "the current source is not the one in the saved session (different size or content)",
+        "la fuente actual no es la de la sesión guardada (tamaño o contenido diferente)",
+    ),
+    (
+        "o destino existe e não é um arquivo comum",
+        "the destination exists and is not a regular file",
+        "el destino existe y no es un archivo normal",
+    ),
+    ("não foi possível abrir: {}", "could not open: {0}", "no se pudo abrir: {0}"),
+    ("não foi possível ler: {}", "could not read: {0}", "no se pudo leer: {0}"),
+    ("não foi possível listar discos: {}", "could not list disks: {0}", "no se pudieron listar los discos: {0}"),
+    ("não foi possível salvar: {}", "could not save: {0}", "no se pudo guardar: {0}"),
+    (
+        "no modo administrador só discos podem ser abertos; abra imagens sem elevação",
+        "in administrator mode only disks can be opened; open images without elevation",
+        "en modo administrador solo se pueden abrir discos; abra las imágenes sin elevación",
+    ),
+    (
+        "por segurança, use uma pasta/arquivo seu (o dono de {} é outro usuário)",
+        "for safety, use a folder/file of your own (the owner of {0} is another user)",
+        "por seguridad, use una carpeta/archivo suyo (el dueño de {0} es otro usuario)",
+    ),
+    ("Volume inteiro", "Whole volume", "Volumen completo"),
+    ("Partição perdida (início em {})", "Lost partition (starts at {0})", "Partición perdida (empieza en {0})"),
+    ("Partição {} — {} ({})", "Partition {0} — {1} ({2})", "Partición {0} — {1} ({2})"),
+    ("Partição {} ({})", "Partition {0} ({1})", "Partición {0} ({1})"),
+    ("NTFS anterior à formatação (início em {})", "NTFS before formatting (starts at {0})", "NTFS anterior al formateo (empieza en {0})"),
+    ("{} anterior à formatação", "{0} before formatting", "{0} anterior al formateo"),
+    ("desconhecido", "unknown", "desconocido"),
+    // ---- leitura / abertura (rk-block)
+    (
+        "offset {} fora dos limites da fonte ({} bytes)",
+        "offset {0} outside the source ({1} bytes)",
+        "offset {0} fuera de la fuente ({1} bytes)",
+    ),
+    (
+        "offset ou tamanho inválido (estouro aritmético)",
+        "invalid offset or size (arithmetic overflow)",
+        "offset o tamaño no válido (desbordamiento aritmético)",
+    ),
+    ("erro de E/S no offset {}: {}", "I/O error at offset {0}: {1}", "error de E/S en el offset {0}: {1}"),
+    (
+        "leitura curta no offset {}: pedidos {} bytes, lidos {}",
+        "short read at offset {0}: {1} bytes requested, {2} read",
+        "lectura corta en el offset {0}: {1} bytes pedidos, {2} leídos",
+    ),
+    ("tipo de arquivo não suportado: {}", "unsupported file type: {0}", "tipo de archivo no compatible: {0}"),
+    ("a fonte está vazia (0 bytes)", "the source is empty (0 bytes)", "la fuente está vacía (0 bytes)"),
+    ("não é arquivo regular", "not a regular file", "no es un archivo normal"),
+    ("diretório", "directory", "directorio"),
+    ("dispositivo de caractere", "character device", "dispositivo de caracteres"),
+    (
+        "o arquivo mudou entre a verificação e a abertura",
+        "the file changed between the check and the opening",
+        "el archivo cambió entre la verificación y la apertura",
+    ),
+    (
+        "caminho não permitido (só discos, volumes e arquivos locais)",
+        "path not allowed (only disks, volumes and local files)",
+        "ruta no permitida (solo discos, volúmenes y archivos locales)",
+    ),
+    ("a fonte não é um disco", "the source is not a disk", "la fuente no es un disco"),
+    (
+        "a pasta está em um disco virtual; use um disco físico comum",
+        "the folder is on a virtual disk; use a regular physical disk",
+        "la carpeta está en un disco virtual; use un disco físico normal",
+    ),
+    ("tamanho negativo", "negative size", "tamaño negativo"),
+    // ---- SMART
+    (
+        "O próprio disco informa que está FALHANDO. {}",
+        "The disk itself reports that it is FAILING. {0}",
+        "El propio disco informa que está FALLANDO. {0}",
+    ),
+    ("O SSD registrou {} erro(s) de mídia. {}", "The SSD logged {0} media error(s). {1}", "El SSD registró {0} error(es) de medio. {1}"),
+    (
+        "O SSD passou da vida útil estimada pelo fabricante.",
+        "The SSD is past the lifetime estimated by the manufacturer.",
+        "El SSD superó la vida útil estimada por el fabricante.",
+    ),
+    (
+        "Temperatura alta: {} °C. Deixe o disco esfriar e ventile.",
+        "High temperature: {0} °C. Let the disk cool down and ventilate it.",
+        "Temperatura alta: {0} °C. Deje que el disco se enfríe y ventílelo.",
+    ),
+    (
+        "Copie o disco para uma imagem (botão \"Copiar para imagem…\") antes de varrê-lo: cada leitura pode piorar o estado.",
+        "Copy the disk to an image (\"Copy to image…\" button) before scanning it: every read can make it worse.",
+        "Copie el disco a una imagen (botón \"Copiar a imagen…\") antes de analizarlo: cada lectura puede empeorar su estado.",
+    ),
+    (
+        "O disco tem setores com defeito (realocados: {}, pendentes: {}, incorrigíveis: {}). {}",
+        "The disk has bad sectors (reallocated: {0}, pending: {1}, uncorrectable: {2}). {3}",
+        "El disco tiene sectores defectuosos (reasignados: {0}, pendientes: {1}, incorregibles: {2}). {3}",
+    ),
+    // ---- contêineres
+    ("estrutura grande demais", "structure too large", "estructura demasiado grande"),
+    ("leitura do contêiner: {}", "container read: {0}", "lectura del contenedor: {0}"),
+    ("não é VHDX", "not a VHDX", "no es VHDX"),
+    ("VHDX: versão não suportada", "VHDX: unsupported version", "VHDX: versión no compatible"),
+    (
+        "o VHDX tem um log pendente (não foi fechado direito); os últimos dados gravados podem faltar",
+        "the VHDX has a pending log (it was not closed properly); the last data written may be missing",
+        "el VHDX tiene un registro pendiente (no se cerró bien); pueden faltar los últimos datos escritos",
+    ),
+    ("VHDX: região fora do arquivo", "VHDX: region outside the file", "VHDX: región fuera del archivo"),
+    ("VHDX: região obrigatória desconhecida", "VHDX: unknown required region", "VHDX: región obligatoria desconocida"),
+    ("VHDX: metadados corrompidos", "VHDX: corrupted metadata", "VHDX: metadatos dañados"),
+    (
+        "VHDX diferencial (depende de outro arquivo): abra o VHDX pai ou mescle os discos antes",
+        "differencing VHDX (depends on another file): open the parent VHDX or merge the disks first",
+        "VHDX diferencial (depende de otro archivo): abra el VHDX padre o combine los discos antes",
+    ),
+    ("VHDX: parâmetros inválidos", "VHDX: invalid parameters", "VHDX: parámetros no válidos"),
+    ("VHDX: BAT menor que o disco", "VHDX: BAT smaller than the disk", "VHDX: BAT menor que el disco"),
+    ("Imagem VHDX — atenção: {}", "VHDX image — warning: {0}", "Imagen VHDX — atención: {0}"),
+    ("Imagem VHDX", "VHDX image", "Imagen VHDX"),
+    ("E01: falta o segmento {}", "E01: segment {0} is missing", "E01: falta el segmento {0}"),
+    (
+        "não é E01 (EWF); o formato Ex01 (EWF2) não é suportado",
+        "not an E01 (EWF); the Ex01 (EWF2) format is not supported",
+        "no es E01 (EWF); el formato Ex01 (EWF2) no es compatible",
+    ),
+    ("E01: segmentos fora de ordem", "E01: segments out of order", "E01: segmentos fuera de orden"),
+    ("E01: seções corrompidas", "E01: corrupted sections", "E01: secciones dañadas"),
+    ("E01: tabela grande demais", "E01: table too large", "E01: tabla demasiado grande"),
+    ("E01: tabela de chunks inválida", "E01: invalid chunk table", "E01: tabla de chunks no válida"),
+    ("E01: sem a seção final", "E01: missing the final section", "E01: falta la sección final"),
+    ("E01: geometria inválida", "E01: invalid geometry", "E01: geometría no válida"),
+    (
+        "E01: faltam chunks para o tamanho declarado",
+        "E01: chunks missing for the declared size",
+        "E01: faltan chunks para el tamaño declarado",
+    ),
+    ("Imagem E01 ({} segmento(s))", "E01 image ({0} segment(s))", "Imagen E01 ({0} segmento(s))"),
+    ("chunk comprimido corrompido", "corrupted compressed chunk", "chunk comprimido dañado"),
+    // ---- partições
+    ("não foi possível ler o setor 0", "could not read sector 0", "no se pudo leer el sector 0"),
+    ("GPT encontrada sem MBR protetora", "GPT found without a protective MBR", "GPT encontrada sin MBR protectora"),
+    (
+        "MBR protetora presente, mas nenhuma GPT válida (primária ou reserva)",
+        "protective MBR present, but no valid GPT (primary or backup)",
+        "MBR protectora presente, pero ninguna GPT válida (primaria o de respaldo)",
+    ),
+    ("tipo 0x{}", "type 0x{0}", "tipo 0x{0}"),
+    ("Dados básicos (Windows: NTFS/FAT/exFAT)", "Basic data (Windows: NTFS/FAT/exFAT)", "Datos básicos (Windows: NTFS/FAT/exFAT)"),
+    ("Linux (sistema de arquivos)", "Linux (file system)", "Linux (sistema de archivos)"),
+    ("Partição de sistema EFI", "EFI system partition", "Partición de sistema EFI"),
+    ("Recuperação do Windows", "Windows recovery", "Recuperación de Windows"),
+    ("Reservada da Microsoft", "Microsoft reserved", "Reservada de Microsoft"),
+    ("partição {} fora do disco; ignorada", "partition {0} outside the disk; ignored", "partición {0} fuera del disco; ignorada"),
+    (
+        "partição {} passa do fim do disco; tamanho cortado",
+        "partition {0} goes past the end of the disk; size trimmed",
+        "partición {0} pasa del final del disco; tamaño recortado",
+    ),
+    (
+        "ciclo na cadeia de partições lógicas; interrompido",
+        "loop in the logical partition chain; stopped",
+        "ciclo en la cadena de particiones lógicas; interrumpido",
+    ),
+    (
+        "EBR inválida na cadeia de partições lógicas",
+        "invalid EBR in the logical partition chain",
+        "EBR no válida en la cadena de particiones lógicas",
+    ),
+    // ---- sistemas de arquivos e carving
+    ("diretório (inode {}) ilegível", "unreadable directory (inode {0})", "directorio ilegible (inodo {0})"),
+    (
+        "journal não usado ({}): excluídos podem aparecer sem conteúdo",
+        "journal not used ({0}): deleted files may appear without content",
+        "journal no usado ({0}): los eliminados pueden aparecer sin contenido",
+    ),
+    ("bitmap de alocação do exFAT ilegível", "unreadable exFAT allocation bitmap", "bitmap de asignación de exFAT ilegible"),
+    (
+        "diretório exFAT no cluster {} com cadeia inválida",
+        "exFAT directory at cluster {0} with an invalid chain",
+        "directorio exFAT en el clúster {0} con cadena no válida",
+    ),
+    (
+        "diretório no cluster {} ilegível ou com cadeia inválida",
+        "directory at cluster {0} unreadable or with an invalid chain",
+        "directorio en el clúster {0} ilegible o con cadena no válida",
+    ),
+    (
+        "erro interno no analisador {}: varredura interrompida (bug a reportar)",
+        "internal error in the {0} analyzer: scan stopped (please report the bug)",
+        "error interno en el analizador {0}: análisis interrumpido (informe el error)",
+    ),
+    (
+        "$Bitmap ilegível: a confiança dos excluídos não pode ser estimada",
+        "unreadable $Bitmap: the condition of deleted files cannot be estimated",
+        "$Bitmap ilegible: no se puede estimar el estado de los eliminados",
+    ),
+    (
+        "{} registros da MFT estavam rasgados (fixup inválido) e foram ignorados",
+        "{0} MFT records were torn (invalid fixup) and were ignored",
+        "{0} registros de la MFT estaban rotos (fixup no válido) y se ignoraron",
+    ),
+    (
+        "registro $MFT rasgado; tentando $MFTMirr não implementado nesta versão",
+        "torn $MFT record; falling back to $MFTMirr is not implemented in this version",
+        "registro $MFT roto; usar $MFTMirr no está implementado en esta versión",
+    ),
+    ("leitura falhou em {}: {}; pulando 4 MiB", "read failed at {0}: {1}; skipping 4 MiB", "la lectura falló en {0}: {1}; saltando 4 MiB"),
+    (
+        "muitos candidatos fragmentados: parte não foi reconstruída",
+        "too many fragmented candidates: some were not rebuilt",
+        "demasiados candidatos fragmentados: parte no se reconstruyó",
+    ),
+    ("[Órfãos]", "[Orphans]", "[Huérfanos]"),
+    ("[Histórico do $UsnJrnl]", "[$UsnJrnl history]", "[Historial de $UsnJrnl]"),
+    ("[exFAT anterior]", "[previous exFAT]", "[exFAT anterior]"),
+    ("[FAT anterior]", "[previous FAT]", "[FAT anterior]"),
+    ("[NTFS anterior]", "[previous NTFS]", "[NTFS anterior]"),
+    ("pasta sem nome (cluster {})", "unnamed folder (cluster {0})", "carpeta sin nombre (clúster {0})"),
+    // ---- conteúdo e exportação
+    ("leitura: {}", "read: {0}", "lectura: {0}"),
+    ("gravação: {}", "write: {0}", "escritura: {0}"),
+    ("conteúdo não localizado no disco", "content not found on the disk", "contenido no encontrado en el disco"),
+    (
+        "conteúdo incompleto: esperado {} bytes, obtido {}",
+        "incomplete content: {0} bytes expected, {1} obtained",
+        "contenido incompleto: se esperaban {0} bytes, se obtuvieron {1}",
+    ),
+    (
+        "o destino está no MESMO disco que você quer recuperar; escolha outro disco para não sobrescrever os dados",
+        "the destination is on the SAME disk you want to recover; choose another disk so the data is not overwritten",
+        "el destino está en el MISMO disco que quiere recuperar; elija otro disco para no sobrescribir los datos",
+    ),
+    (
+        "não foi possível confirmar que o destino é outro disco ({})",
+        "could not confirm that the destination is another disk ({0})",
+        "no se pudo confirmar que el destino sea otro disco ({0})",
+    ),
+    (
+        "destino inseguro (link simbólico ou não é pasta): {}",
+        "unsafe destination (symbolic link or not a folder): {0}",
+        "destino inseguro (enlace simbólico o no es carpeta): {0}",
+    ),
+    ("hierarquia de dispositivos muito profunda", "device hierarchy too deep", "jerarquía de dispositivos demasiado profunda"),
+    ("disco não identificado", "unidentified disk", "disco no identificado"),
+    ("fonte: {}", "source: {0}", "fuente: {0}"),
+    ("destino: {}", "destination: {0}", "destino: {0}"),
+    ("nomes esgotados no destino", "no free names left in the destination", "no quedan nombres libres en el destino"),
+    // ---- relatório
+    ("Relatório do MasterRecover", "MasterRecover report", "Informe de MasterRecover"),
+    ("Relatório de recuperação — MasterRecover", "Recovery report — MasterRecover", "Informe de recuperación — MasterRecover"),
+    ("relatorio-masterrecover", "masterrecover-report", "informe-masterrecover"),
+    ("Fonte", "Source", "Fuente"),
+    ("Modelo", "Model", "Modelo"),
+    ("Tamanho", "Size", "Tamaño"),
+    ("Gerado em", "Generated at", "Generado el"),
+    ("Versão", "Version", "Versión"),
+    ("Arquivos listados", "Files listed", "Archivos listados"),
+    ("Arquivos", "Files", "Archivos"),
+    ("Caminho", "Path", "Ruta"),
+    ("Modificado (UTC)", "Modified (UTC)", "Modificado (UTC)"),
+    ("Origem", "Origin", "Origen"),
+    ("Estado", "Condition", "Estado"),
+    ("Tipo", "Type", "Tipo"),
+    (
+        "caminho;tamanho_bytes;modificado_utc;origem;estado;categoria",
+        "path;size_bytes;modified_utc;origin;condition;category",
+        "ruta;tamaño_bytes;modificado_utc;origen;estado;categoría",
+    ),
+    (
+        "Mostrando {} de {} arquivos. Gere o relatório em CSV para a lista completa.",
+        "Showing {0} of {1} files. Create the report as CSV for the full list.",
+        "Mostrando {0} de {1} archivos. Genere el informe en CSV para la lista completa.",
+    ),
+    (
+        "O MasterRecover só leu o disco de origem; nada foi gravado nele.",
+        "MasterRecover only read the source disk; nothing was written to it.",
+        "MasterRecover solo leyó el disco de origen; no se escribió nada en él.",
+    ),
+    ("vivo", "existing", "existente"),
+    ("excluído", "deleted", "eliminado"),
+    ("órfão", "orphan", "huérfano"),
+    ("carving", "found by content", "encontrado por contenido"),
+    ("ótima", "excellent", "excelente"),
+    ("pode estar danificado", "may be damaged", "puede estar dañado"),
+    ("provavelmente sobrescrito", "probably overwritten", "probablemente sobrescrito"),
+    ("fotos", "photos", "fotos"),
+    ("documentos", "documents", "documentos"),
+    ("videos", "videos", "vídeos"),
+    ("audio", "audio", "audio"),
+    ("compactados", "archives", "comprimidos"),
+    ("emails", "e-mails", "correos"),
+    ("outros", "other", "otros"),
+    ("pasta", "folder", "carpeta"),
+    // ---- cópia para imagem
+    ("mapa: {}", "map: {0}", "mapa: {0}"),
+    ("linha inválida: {}", "invalid line: {0}", "línea no válida: {0}"),
+    ("estado inválido: {}", "invalid status: {0}", "estado no válido: {0}"),
+    ("trechos fora de ordem ou com buracos", "ranges out of order or with gaps", "tramos fuera de orden o con huecos"),
+    ("mapa grande demais", "map too large", "mapa demasiado grande"),
+    (
+        "o mapa cobre {} bytes, mas a fonte tem {}",
+        "the map covers {0} bytes, but the source has {1}",
+        "el mapa cubre {0} bytes, pero la fuente tiene {1}",
+    ),
+    ("gravação parou", "writing stopped", "la escritura se detuvo"),
+    (
+        "a imagem existente é maior que a fonte",
+        "the existing image is larger than the source",
+        "la imagen existente es mayor que la fuente",
+    ),
+];
+
+/// Casa `msg` com o modelo `pat` e devolve as partes variáveis.
+fn capture<'a>(pat: &str, msg: &'a str) -> Option<Vec<&'a str>> {
+    let lits: Vec<&str> = pat.split("{}").collect();
+    let (first, rest) = lits.split_first()?;
+    let mut s = msg.strip_prefix(first)?;
+    let mut caps = Vec::new();
+    for (k, lit) in rest.iter().enumerate() {
+        let last = k.saturating_add(1) == rest.len();
+        if last {
+            // A última parte variável vai até o sufixo final.
+            let cap = s.strip_suffix(lit)?;
+            caps.push(cap);
+            s = "";
+        } else {
+            let at = if lit.is_empty() { return None } else { s.find(lit)? };
+            caps.push(s.get(..at)?);
+            s = s.get(at.saturating_add(lit.len())..)?;
+        }
+    }
+    s.is_empty().then_some(caps)
+}
+
+fn tr_depth(msg: &str, l: Lang, depth: u8) -> String {
+    if l == Lang::Pt || msg.is_empty() {
+        return msg.to_string();
+    }
+    for (pt, en, es) in TABLE {
+        let Some(caps) = capture(pt, msg) else { continue };
+        let mut out = String::from(if l == Lang::En { *en } else { *es });
+        for (i, c) in caps.iter().enumerate() {
+            let inner = if depth < 3 { tr_depth(c, l, depth.saturating_add(1)) } else { (*c).to_string() };
+            out = out.replace(&format!("{{{i}}}"), &inner);
+        }
+        return out;
+    }
+    msg.to_string()
+}
+
+/// Mensagem no idioma `l`.
+pub fn tr_in(msg: &str, l: Lang) -> String {
+    tr_depth(msg, l, 0)
+}
+
+/// Mensagem no idioma atual do processo.
+pub fn tr(msg: &str) -> String {
+    tr_in(msg, lang())
+}
+
+/// Traduz, numa resposta JSON, os textos de mensagem: `error`, `warnings`, `label`, `model`
+/// e nomes de pastas virtuais (`[Órfãos]`…). Nomes de arquivos não são tocados.
+pub fn localize(v: &mut serde_json::Value) {
+    localize_in(v, lang());
+}
+
+pub fn localize_in(v: &mut serde_json::Value, l: Lang) {
+    if l != Lang::Pt {
+        walk(v, l, 0);
+    }
+}
+
+fn walk(v: &mut serde_json::Value, l: Lang, depth: u8) {
+    use serde_json::Value;
+    if depth > 8 {
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            for (k, x) in map.iter_mut() {
+                match (k.as_str(), &mut *x) {
+                    ("error" | "label" | "model" | "fs", Value::String(s)) => *s = tr_in(s, l),
+                    ("warnings", Value::Array(a)) => {
+                        for w in a.iter_mut() {
+                            if let Value::String(s) = w {
+                                *s = tr_in(s, l);
+                            }
+                        }
+                    }
+                    ("name", Value::String(s)) if s.starts_with('[') && s.ends_with(']') => *s = tr_in(s, l),
+                    _ => walk(x, l, depth.saturating_add(1)),
+                }
+            }
+        }
+        Value::Array(a) if depth < 4 => {
+            for x in a.iter_mut() {
+                walk(x, l, depth.saturating_add(1));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns_and_nesting() {
+        assert_eq!(tr_in("nenhuma fonte aberta", Lang::En), "no source is open");
+        assert_eq!(tr_in("nenhuma fonte aberta", Lang::Pt), "nenhuma fonte aberta");
+        assert_eq!(
+            tr_in("não foi possível abrir: tipo de arquivo não suportado: diretório", Lang::Es),
+            "no se pudo abrir: tipo de archivo no compatible: directorio"
+        );
+        assert_eq!(tr_in("Partição 2 — DADOS (NTFS)", Lang::En), "Partition 2 — DADOS (NTFS)");
+        assert_eq!(tr_in("Partição 1 (Linux)", Lang::Es), "Partición 1 (Linux)");
+        assert_eq!(
+            tr_in("leitura curta no offset 5: pedidos 9 bytes, lidos 2", Lang::En),
+            "short read at offset 5: 9 bytes requested, 2 read"
+        );
+        assert_eq!(tr_in("mensagem nova sem tradução", Lang::En), "mensagem nova sem tradução");
+        assert_eq!(Lang::parse("es-419"), Lang::Es);
+        assert_eq!(Lang::parse("fr"), Lang::Pt);
+    }
+
+    #[test]
+    fn every_template_has_its_placeholders() {
+        for (pt, en, es) in TABLE {
+            let n = pt.matches("{}").count();
+            for t in [en, es] {
+                for i in 0..n {
+                    assert!(t.contains(&format!("{{{i}}}")), "{pt} → {t}");
+                }
+                assert!(!t.contains(&format!("{{{n}}}")), "{pt} → {t}");
+            }
+            // Nenhum modelo tem duas partes variáveis coladas (ambíguo).
+            assert!(!pt.contains("{}{}"), "{pt}");
+        }
+    }
+
+    #[test]
+    fn json_walk_only_touches_messages() {
+        let mut v = serde_json::json!({
+            "ok": false, "error": "item não encontrado",
+            "volumes": [{ "label": "Volume inteiro", "warnings": ["GPT encontrada sem MBR protetora"] }],
+            "items": [{ "name": "[Órfãos]" }, { "name": "nenhuma fonte aberta" }],
+        });
+        localize_in(&mut v, Lang::En);
+        assert_eq!(v["error"], "item not found");
+        assert_eq!(v["volumes"][0]["label"], "Whole volume");
+        assert_eq!(v["volumes"][0]["warnings"][0], "GPT found without a protective MBR");
+        assert_eq!(v["items"][0]["name"], "[Orphans]");
+        // Nome de arquivo comum nunca é traduzido.
+        assert_eq!(v["items"][1]["name"], "nenhuma fonte aberta");
+    }
+}

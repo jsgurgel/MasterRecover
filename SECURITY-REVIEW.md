@@ -330,3 +330,20 @@ O que entrou: coleta de registros NTFS e de pastas FAT/exFAT durante a varredura
 - O índice é refeito se a lista crescer e não é serializado (`serde(skip)`).
 - Conferido de ponta a ponta pelo helper em imagens NTFS, FAT32, exFAT, ext4 e de
   carving, comparando com uma busca de referência em Python: resultado idêntico.
+
+## Idiomas (2026-12-15)
+
+- Textos traduzidos entram na página só por `textContent`/`setAttribute`; os valores trocados
+  em `t()` (nomes de arquivos, caminhos) continuam sendo texto, nunca HTML.
+- `set_lang` entrou na lista fechada de comandos do Tauri (`ALLOWED`); só aceita pt/en/es
+  (qualquer outro valor vira português).
+- A tradução das mensagens do motor (`i18n::localize`) só toca as chaves `error`,
+  `warnings`, `label`, `model`, `fs` e nomes de pastas virtuais entre colchetes; nomes de
+  arquivos não são alterados (teste). A busca de modelos é por prefixo/sufixo, sem
+  expressões regulares, e a recursão tem limite de profundidade.
+- Os textos dos diálogos de arquivo vindos da interface são limitados a 80 caracteres, sem
+  caracteres de controle; o nome sugerido para a sessão perde `/`, `\` e `:` (não escolhe
+  pasta).
+- Relatório: rótulos traduzidos passam pelo mesmo `esc` (HTML) e `cell` (CSV).
+- Verificado num navegador headless (Chrome) com o Tauri simulado: os três idiomas na
+  carga e a troca ao vivo; e pelo helper: erros, volumes, partições e relatório em es/en.

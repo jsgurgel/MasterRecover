@@ -2858,6 +2858,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "rk-block",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

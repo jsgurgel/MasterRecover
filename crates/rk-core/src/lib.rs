@@ -6,6 +6,7 @@
 pub mod bytes;
 pub mod content;
 pub mod export;
+pub mod i18n;
 pub mod imaging;
 pub mod model;
 pub mod office;

@@ -9,41 +9,41 @@
 <body>
   <header class="topbar">
     <div class="brand"><img class="logo" src="img/logo.png" alt="" aria-hidden="true">MasterRecover</div>
-    <ol class="steps" aria-label="Etapas">
-      <li data-step="1" class="active">1 · Escolher local</li>
-      <li data-step="2">2 · Procurar</li>
-      <li data-step="3">3 · Escolher e salvar</li>
+    <ol class="steps" aria-label="Etapas" data-i18n-attr="aria-label">
+      <li data-step="1" class="active" data-i18n>1 · Escolher local</li>
+      <li data-step="2" data-i18n>2 · Procurar</li>
+      <li data-step="3" data-i18n>3 · Escolher e salvar</li>
     </ol>
     <div class="top-actions">
-      <button id="btn-save-session" class="ghost" hidden>Salvar sessão…</button>
-      <button id="btn-restart" class="ghost" hidden>Nova recuperação</button>
-      <button id="btn-about" class="ghost">Sobre</button>
+      <select id="lang" class="ghost" aria-label="Idioma" data-i18n-attr="aria-label,title" title="Idioma"></select>
+      <button id="btn-save-session" class="ghost" hidden data-i18n>Salvar sessão…</button>
+      <button id="btn-restart" class="ghost" hidden data-i18n>Nova recuperação</button>
+      <button id="btn-about" class="ghost" data-i18n>Sobre</button>
     </div>
   </header>
 
   <!-- Passo 1 -->
   <main id="step1" class="page">
-    <h1>Onde estavam os arquivos que você perdeu?</h1>
-    <p class="hint">Escolha o disco, pendrive ou cartão. Nada será gravado nele: o MasterRecover só lê.</p>
+    <h1 data-i18n>Onde estavam os arquivos que você perdeu?</h1>
+    <p class="hint" data-i18n>Escolha o disco, pendrive ou cartão. Nada será gravado nele: o MasterRecover só lê.</p>
     <div class="notice" role="note">
-      <strong>Importante:</strong> até terminar, não copie, instale nem salve nada no disco que você quer recuperar.
-      Cada gravação pode apagar de vez os arquivos perdidos.
+      <strong data-i18n>Importante:</strong> <span data-i18n>até terminar, não copie, instale nem salve nada no disco que você quer recuperar. Cada gravação pode apagar de vez os arquivos perdidos.</span>
     </div>
     <section>
-      <h2>Discos e unidades</h2>
-      <div id="disk-list" class="cards" aria-live="polite"><p class="muted">Procurando discos…</p></div>
+      <h2 data-i18n>Discos e unidades</h2>
+      <div id="disk-list" class="cards" aria-live="polite"><p class="muted" data-i18n>Procurando discos…</p></div>
     </section>
     <section class="row">
       <div class="card action" id="card-image" tabindex="0" role="button">
-        <div class="card-title">Arquivo de imagem de disco</div>
-        <div class="muted">.img, .dd, .raw, .iso, .vhdx, .E01 — a forma mais segura para discos com defeito</div>
+        <div class="card-title" data-i18n>Arquivo de imagem de disco</div>
+        <div class="muted" data-i18n>.img, .dd, .raw, .iso, .vhdx, .E01 — a forma mais segura para discos com defeito</div>
       </div>
       <div class="card action" id="card-session" tabindex="0" role="button">
-        <div class="card-title">Continuar uma recuperação salva</div>
-        <div class="muted">Abra um arquivo .mrsession</div>
+        <div class="card-title" data-i18n>Continuar uma recuperação salva</div>
+        <div class="muted" data-i18n>Abra um arquivo .mrsession</div>
       </div>
     </section>
-    <label class="check"><input type="checkbox" id="opt-deep" checked> Fazer também a varredura profunda (procura arquivos pelo conteúdo; mais demorada)</label>
+    <label class="check"><input type="checkbox" id="opt-deep" checked> <span data-i18n>Fazer também a varredura profunda (procura arquivos pelo conteúdo; mais demorada)</span></label>
     <p id="step1-error" class="error" role="alert" hidden></p>
   </main>
 
@@ -56,8 +56,8 @@
     <p id="scan-phase" class="muted"></p>
     <div class="row gap">
       <button id="btn-pause">Pausar</button>
-      <button id="btn-stop" class="ghost">Parar</button>
-      <button id="btn-results" class="primary" disabled>Ver resultados</button>
+      <button id="btn-stop" class="ghost" data-i18n>Parar</button>
+      <button id="btn-results" class="primary" disabled data-i18n>Ver resultados</button>
     </div>
     <div id="live-counts" class="counts"></div>
   </main>
@@ -66,38 +66,38 @@
   <main id="step3" class="page results" hidden>
     <aside class="sidebar">
       <div class="tabs" role="tablist">
-        <button role="tab" id="tab-type" class="tab active">Por tipo</button>
-        <button role="tab" id="tab-tree" class="tab">Por pasta</button>
+        <button role="tab" id="tab-type" class="tab active" data-i18n>Por tipo</button>
+        <button role="tab" id="tab-tree" class="tab" data-i18n>Por pasta</button>
       </div>
       <nav id="type-list" class="nav"></nav>
       <nav id="tree" class="nav" hidden></nav>
     </aside>
     <section class="center">
       <div class="toolbar">
-        <input id="search" type="search" placeholder="Buscar por nome ou pasta…" aria-label="Buscar por nome ou pasta" title="Palavras em qualquer ordem; maiúsculas e acentos não importam. &quot;trecho exato&quot;, -excluir, * como curinga (ex.: ferias *.jpg -tmp)">
-        <label class="check"><input type="checkbox" id="f-deleted" checked> Só excluídos</label>
-        <select id="f-conf" aria-label="Estado">
-          <option value="">Qualquer estado</option>
-          <option value="medium">Ótima ou parcial</option>
-          <option value="high">Só ótima</option>
+        <input id="search" type="search" data-i18n-attr="placeholder,aria-label,title" placeholder="Buscar por nome ou pasta…" aria-label="Buscar por nome ou pasta" title="Palavras em qualquer ordem; maiúsculas e acentos não importam. &quot;trecho exato&quot;, -excluir, * como curinga (ex.: ferias *.jpg -tmp)">
+        <label class="check"><input type="checkbox" id="f-deleted" checked> <span data-i18n>Só excluídos</span></label>
+        <select id="f-conf" aria-label="Estado" data-i18n-attr="aria-label">
+          <option value="" data-i18n>Qualquer estado</option>
+          <option value="medium" data-i18n>Ótima ou parcial</option>
+          <option value="high" data-i18n>Só ótima</option>
         </select>
       </div>
       <div class="table-head">
-        <span><input type="checkbox" id="sel-all" aria-label="Selecionar todos visíveis"></span>
-        <span>Nome</span><span>Tamanho</span><span>Data</span><span>Estado</span>
+        <span><input type="checkbox" id="sel-all" aria-label="Selecionar todos visíveis" data-i18n-attr="aria-label"></span>
+        <span data-i18n>Nome</span><span data-i18n>Tamanho</span><span data-i18n>Data</span><span data-i18n>Estado</span>
       </div>
-      <div id="list" class="list" tabindex="0" aria-label="Arquivos encontrados"><div id="list-inner"></div></div>
+      <div id="list" class="list" tabindex="0" aria-label="Arquivos encontrados" data-i18n-attr="aria-label"><div id="list-inner"></div></div>
       <div class="statusbar"><span id="list-count"></span></div>
     </section>
     <aside class="preview">
-      <h2>Pré-visualização</h2>
-      <div id="preview-body" class="preview-body"><p class="muted">Selecione um arquivo para ver aqui.</p></div>
+      <h2 data-i18n>Pré-visualização</h2>
+      <div id="preview-body" class="preview-body"><p class="muted" data-i18n>Selecione um arquivo para ver aqui.</p></div>
       <dl id="preview-meta" class="meta"></dl>
     </aside>
     <footer class="bottombar">
       <span id="sel-summary">Nenhum arquivo selecionado</span>
-      <button id="btn-report" class="ghost" title="Lista dos arquivos encontrados (com os filtros atuais) em HTML ou CSV">Relatório…</button>
-      <button id="btn-recover" class="primary" disabled>Recuperar…</button>
+      <button id="btn-report" class="ghost" data-i18n data-i18n-attr="title" title="Lista dos arquivos encontrados (com os filtros atuais) em HTML ou CSV">Relatório…</button>
+      <button id="btn-recover" class="primary" disabled data-i18n>Recuperar…</button>
     </footer>
   </main>
 
@@ -112,23 +112,24 @@
     <div class="modal-box about-box">
       <div class="about-content">
         <h2 id="about-title">MasterRecover</h2>
-        <p class="muted">Versão <span id="about-version"></span></p>
-        <p>Recupera arquivos excluídos em Windows e Linux e, pela varredura profunda, arquivos de discos formatados ou com partições perdidas.</p>
+        <p class="muted"><span data-i18n>Versão</span> <span id="about-version"></span></p>
+        <p data-i18n>Recupera arquivos excluídos em Windows e Linux e, pela varredura profunda, arquivos de discos formatados ou com partições perdidas.</p>
         <ul>
-          <li>Somente leitura: nada é gravado no disco que você quer recuperar.</li>
-          <li>Sistemas de arquivos: NTFS, FAT12/16/32, exFAT e ext2/3/4.</li>
-          <li>Varredura profunda: encontra fotos, vídeos, documentos e outros arquivos pelo conteúdo.</li>
+          <li data-i18n>Somente leitura: nada é gravado no disco que você quer recuperar.</li>
+          <li data-i18n>Sistemas de arquivos: NTFS, FAT12/16/32, exFAT e ext2/3/4.</li>
+          <li data-i18n>Varredura profunda: encontra fotos, vídeos, documentos e outros arquivos pelo conteúdo.</li>
         </ul>
         <div class="about-credits">
-          <div class="muted">Analista / Desenvolvedor</div>
+          <div class="muted" data-i18n>Analista / Desenvolvedor</div>
           <div class="about-name">Jairo dos Santos Gurgel</div>
           <div>jsgurgel@hotmail.com</div>
         </div>
-        <p class="muted">© 2026 Jairo dos Santos Gurgel. Software livre sob a Licença MIT.</p>
+        <p class="muted" data-i18n>© 2026 Jairo dos Santos Gurgel. Software livre sob a Licença MIT.</p>
       </div>
-      <div class="row gap end about-actions"><button id="about-ok" class="primary">Fechar</button></div>
+      <div class="row gap end about-actions"><button id="about-ok" class="primary" data-i18n>Fechar</button></div>
     </div>
   </div>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -13,12 +13,14 @@ const el = (tag, cls, text) => {
   return e;
 };
 
+// Rótulos traduzidos na hora de mostrar (o idioma pode mudar com o programa aberto).
 const CATS = {
   fotos: "Fotos", documentos: "Documentos", videos: "Vídeos", audio: "Áudio",
   compactados: "Compactados", emails: "E-mails", outros: "Outros",
 };
 const ORIGIN = { live: "Existente", deleted: "Excluído", orphan: "Excluído (pasta perdida)", carved: "Achado pelo conteúdo" };
 const CONF = { high: "Ótima chance", medium: "Pode estar danificado", low: "Provavelmente sobrescrito" };
+const num = (n) => Number(n || 0).toLocaleString(locale());
 const ROW_H = 32;
 const PAGE = 500;
 
@@ -27,7 +29,7 @@ const S = {
   view: "type", category: "", treeNode: null,
   rows: [], total: 0, loading: new Set(), current: null,
   selected: new Map(), // id -> size
-  statusTimer: null, previewUrl: null,
+  statusTimer: null, previewUrl: null, paused: false,
 };
 
 function human(n) {
@@ -35,11 +37,11 @@ function human(n) {
   const u = ["B", "KB", "MB", "GB", "TB"];
   let v = Number(n), i = 0;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return (i === 0 ? v : v.toFixed(1)).toString().replace(".", ",") + " " + u[i];
+  return (i === 0 ? v : v.toFixed(1)).toString().replace(".", LANG === "en" ? "." : ",") + " " + u[i];
 }
 function date(ts) {
   if (!ts) return "";
-  try { return new Date(ts * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); } catch { return ""; }
+  try { return new Date(ts * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }); } catch { return ""; }
 }
 
 function modal(title, body) {
@@ -53,17 +55,20 @@ function modal(title, body) {
 }
 
 async function call(req) {
-  const r = await invoke("helper_call", { req });
-  if (!r || r.ok === false) throw new Error((r && r.error) || "erro desconhecido");
+  let r;
+  try { r = await invoke("helper_call", { req }); } catch (e) { throw new Error(tm(e && e.message ? e.message : e)); }
+  if (!r || r.ok === false) throw new Error((r && r.error) || t("erro desconhecido"));
   return r;
 }
 
 async function ensureHelper(elevated) {
   // Imagens: sempre sem elevação. Discos: elevado. O backend reinicia o helper se mudar.
   if (S.helper && S.elevated === elevated) return;
-  const r = await invoke("helper_start", { elevated });
+  let r;
+  try { r = await invoke("helper_start", { elevated }); } catch (e) { throw new Error(tm(e && e.message ? e.message : e)); }
   S.helper = true;
   S.elevated = !!r.elevated || elevated;
+  try { await call({ cmd: "set_lang", lang: LANG }); } catch { /* sem tradução das mensagens */ }
 }
 
 function goStep(n) {
@@ -85,20 +90,20 @@ async function loadDisks() {
     await ensureHelper(false);
     const r = await call({ cmd: "list_disks" });
     list.replaceChildren();
-    if (!r.disks.length) list.append(el("p", "muted", "Nenhum disco encontrado."));
+    if (!r.disks.length) list.append(el("p", "muted", t("Nenhum disco encontrado.")));
     for (const d of r.disks) {
       const c = el("div", "card action");
       c.tabIndex = 0; c.setAttribute("role", "button");
       c.append(el("div", "card-title", d.model || d.path));
       c.append(el("div", "muted", `${d.path} · ${human(d.size)}`));
       const tags = el("div");
-      if (d.removable) tags.append(el("span", "tag", "Removível"));
+      if (d.removable) tags.append(el("span", "tag", t("Removível")));
       if (d.rotational === false) tags.append(el("span", "tag warn", "SSD/flash"));
       if (d.rotational === true) tags.append(el("span", "tag", "HDD"));
-      if (!d.readable) tags.append(el("span", "tag", "Pedirá permissão de administrador"));
+      if (!d.readable) tags.append(el("span", "tag", t("Pedirá permissão de administrador")));
       c.append(tags);
-      const img = el("button", "ghost small", "Copiar para imagem…");
-      img.title = "Para discos com defeito: copia tudo para um arquivo, pulando setores ruins, e recupera da cópia";
+      const img = el("button", "ghost small", t("Copiar para imagem…"));
+      img.title = t("Para discos com defeito: copia tudo para um arquivo, pulando setores ruins, e recupera da cópia");
       img.onclick = (e) => { e.stopPropagation(); imageDisk(d, !d.readable); };
       img.onkeydown = (e) => e.stopPropagation();
       c.append(img);
@@ -108,7 +113,7 @@ async function loadDisks() {
       list.append(c);
     }
   } catch (e) {
-    list.replaceChildren(el("p", "error", "Não foi possível listar os discos: " + e.message));
+    list.replaceChildren(el("p", "error", t("Não foi possível listar os discos: {e}", { e: e.message })));
   }
 }
 
@@ -152,15 +157,14 @@ async function imageDisk(d, needElevation) {
         r = await call({ cmd: "open", path: d.path });
       } else throw e;
     }
-    const ok = await confirmBox("Escolha uma pasta em OUTRO disco, com pelo menos " + human(d.size) +
-      " livres. Se a cópia for interrompida, escolha a mesma pasta depois para continuar de onde parou.");
+    const ok = await confirmBox(t("Escolha uma pasta em OUTRO disco, com pelo menos {size} livres. Se a cópia for interrompida, escolha a mesma pasta depois para continuar de onde parou.", { size: human(d.size) }));
     if (!ok) return;
     const dest = await invoke("pick_folder");
     if (!dest) return;
-    const name = (d.model || "disco").replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 60) || "disco";
+    const name = (d.model || t("disco")).replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 60) || t("disco");
     showScanScreen(r);
     S.imaging = true;
-    $("scan-title").textContent = "Copiando o disco para uma imagem…";
+    $("scan-title").textContent = t("Copiando o disco para uma imagem…");
     $("btn-results").hidden = true;
     clearInterval(S.statusTimer);
     $("live-counts").replaceChildren();
@@ -176,28 +180,29 @@ async function imageDisk(d, needElevation) {
 function showScanScreen(r) {
   goStep(2);
   S.scanning = true; S.quickDone = false;
-  $("scan-title").textContent = "Procurando arquivos…";
-  $("scan-source").textContent = `${r.source.model || r.source.path} · ${human(r.source.size)} · ${r.volumes.length} volume(s)`;
+  $("scan-title").textContent = t("Procurando arquivos…");
+  $("scan-source").textContent = `${r.source.model || r.source.path} · ${human(r.source.size)} · ` + t("{n} volume(s)", { n: r.volumes.length });
   const w = $("source-warnings");
   w.replaceChildren();
   if (r.source.rotational === false) {
     w.append(el("div", "warn-box",
-      "Este é um SSD ou memória flash. Se o TRIM estiver ativo, o próprio disco pode ter apagado o conteúdo dos arquivos excluídos. Os nomes podem aparecer, mas o conteúdo pode vir zerado."));
+      t("Este é um SSD ou memória flash. Se o TRIM estiver ativo, o próprio disco pode ter apagado o conteúdo dos arquivos excluídos. Os nomes podem aparecer, mas o conteúdo pode vir zerado.")));
   }
   for (const msg of r.warnings || []) w.append(el("div", "warn-box", msg));
   const h = r.health;
   if (h) {
     for (const msg of h.warnings || []) w.append(el("div", "warn-box danger", msg));
     const parts = [];
-    if (h.power_on_hours != null) parts.push(`${h.power_on_hours.toLocaleString("pt-BR")} h ligado`);
+    if (h.power_on_hours != null) parts.push(t("{n} h ligado", { n: num(h.power_on_hours) }));
     if (h.temperature_c != null) parts.push(`${h.temperature_c} °C`);
-    if (h.percent_used != null) parts.push(`${h.percent_used}% da vida útil usada`);
-    if (!(h.warnings || []).length) parts.unshift("Saúde do disco (SMART): sem problemas aparentes");
+    if (h.percent_used != null) parts.push(t("{n}% da vida útil usada", { n: h.percent_used }));
+    if (!(h.warnings || []).length) parts.unshift(t("Saúde do disco (SMART): sem problemas aparentes"));
     if (parts.length) w.append(el("p", "muted", parts.join(" · ")));
   }
   $("bar").style.width = "0%";
   $("btn-results").disabled = true;
-  $("btn-pause").disabled = false; $("btn-pause").textContent = "Pausar";
+  S.paused = false;
+  $("btn-pause").disabled = false; $("btn-pause").textContent = t("Pausar");
   $("btn-stop").disabled = false;
   clearInterval(S.statusTimer);
   S.statusTimer = setInterval(refreshCounts, 1500);
@@ -212,7 +217,7 @@ async function refreshCounts() {
       const n = (st.categories || {})[k] || 0;
       if (!n) continue;
       const c = el("div", "card");
-      c.append(el("div", "n", n.toLocaleString("pt-BR")), el("div", "muted", label));
+      c.append(el("div", "n", num(n)), el("div", "muted", t(label)));
       box.append(c);
     }
     return st;
@@ -224,36 +229,39 @@ function onEvent(ev) {
   switch (p.event) {
     case "progress":
       if (p.phase === "quick") {
-        $("scan-phase").textContent = `Varredura rápida: volume ${p.volume + 1} de ${p.of}`;
+        $("scan-phase").textContent = t("Varredura rápida: volume {i} de {n}", { i: p.volume + 1, n: p.of });
         $("bar").style.width = Math.round(((p.volume + 1) / p.of) * (S.deep ? 15 : 100)) + "%";
       } else if (p.phase === "rebuild") {
         $("bar").style.width = "100%";
-        $("scan-phase").textContent = "Remontando pastas de volumes formatados…";
+        $("scan-phase").textContent = t("Remontando pastas de volumes formatados…");
       } else {
         const pct = p.total ? (p.done / p.total) * 100 : 0;
         $("bar").style.width = (15 + pct * 0.85).toFixed(1) + "%";
-        $("scan-phase").textContent = `Varredura profunda: ${pct.toFixed(1).replace(".", ",")}% (${human(p.done)} de ${human(p.total)})`;
+        $("scan-phase").textContent = t("Varredura profunda: {pct}% ({done} de {total})",
+          { pct: pct.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }), done: human(p.done), total: human(p.total) });
       }
       break;
     case "image_progress": {
       const pct = p.total ? (p.pos / p.total) * 100 : 0;
       $("bar").style.width = pct.toFixed(1) + "%";
-      const pass = ["", "leitura rápida", "áreas puladas", "setor a setor"][p.pass] || "";
-      $("scan-phase").textContent = `Passada ${p.pass} (${pass}): copiados ${human(p.finished)} de ${human(p.total)}` +
-        (p.bad ? ` · ilegíveis ${human(p.bad)}` : "");
+      const pass = t(["", "leitura rápida", "áreas puladas", "setor a setor"][p.pass] || "");
+      $("scan-phase").textContent = t("Passada {n} ({pass}): copiados {done} de {total}", { n: p.pass, pass, done: human(p.finished), total: human(p.total) }) +
+        (p.bad ? " · " + t("ilegíveis {n}", { n: human(p.bad) }) : "");
       break;
     }
     case "image_done": {
       S.imaging = false;
       $("btn-pause").disabled = true; $("btn-stop").disabled = true;
       $("btn-results").hidden = false;
-      $("scan-title").textContent = p.stopped ? "Cópia interrompida" : "Cópia concluída";
+      const title = t(p.stopped ? "Cópia interrompida" : "Cópia concluída");
+      $("scan-title").textContent = title;
       const box = el("div");
-      box.append(el("p", null, `Copiados ${human(p.finished)} de ${human(p.total)}.` + (p.bad ? ` ${human(p.bad)} ilegíveis (ficaram zerados na imagem).` : "")));
-      box.append(el("p", null, "Imagem: " + p.image));
-      box.append(el("p", "muted", "Mapa: " + p.map + (p.stopped ? " — escolha a mesma pasta para continuar a cópia." : "")));
-      if (!p.stopped) box.append(el("p", null, "Agora a recuperação será feita a partir da imagem, sem mexer mais no disco."));
-      modal(p.stopped ? "Cópia interrompida" : "Cópia concluída", box).then(() => {
+      box.append(el("p", null, t("Copiados {done} de {total}.", { done: human(p.finished), total: human(p.total) }) +
+        (p.bad ? " " + t("{n} ilegíveis (ficaram zerados na imagem).", { n: human(p.bad) }) : "")));
+      box.append(el("p", null, t("Imagem: {p}", { p: p.image })));
+      box.append(el("p", "muted", t("Mapa: {p}", { p: p.map }) + (p.stopped ? " — " + t("escolha a mesma pasta para continuar a cópia.") : "")));
+      if (!p.stopped) box.append(el("p", null, t("Agora a recuperação será feita a partir da imagem, sem mexer mais no disco.")));
+      modal(title, box).then(() => {
         if (!p.stopped) openSource(p.image, false);
         else goStep(1);
       });
@@ -262,10 +270,10 @@ function onEvent(ev) {
     case "image_error":
       S.imaging = false;
       $("btn-results").hidden = false;
-      modal("Não foi possível copiar o disco", p.error || "erro desconhecido").then(() => goStep(1));
+      modal(t("Não foi possível copiar o disco"), p.error || t("erro desconhecido")).then(() => goStep(1));
       break;
     case "paused":
-      $("scan-phase").textContent = "Pausado. Você pode salvar a sessão e continuar depois.";
+      $("scan-phase").textContent = t("Pausado. Você pode salvar a sessão e continuar depois.");
       break;
     case "quick_done":
       S.quickDone = true;
@@ -275,8 +283,8 @@ function onEvent(ev) {
     case "scan_done":
       S.scanning = false;
       $("bar").style.width = p.stopped ? $("bar").style.width : "100%";
-      $("scan-title").textContent = p.stopped ? "Varredura interrompida" : "Varredura concluída";
-      $("scan-phase").textContent = p.stopped ? "Os resultados até aqui estão disponíveis. Salve a sessão para continuar depois." : "";
+      $("scan-title").textContent = t(p.stopped ? "Varredura interrompida" : "Varredura concluída");
+      $("scan-phase").textContent = p.stopped ? t("Os resultados até aqui estão disponíveis. Salve a sessão para continuar depois.") : "";
       $("btn-pause").disabled = true; $("btn-stop").disabled = true;
       $("btn-results").disabled = false;
       refreshCounts();
@@ -284,11 +292,11 @@ function onEvent(ev) {
       break;
     case "scan_error":
       S.scanning = false;
-      modal("Erro na varredura", p.error || "erro desconhecido");
+      modal(t("Erro na varredura"), p.error || t("erro desconhecido"));
       break;
     case "helper_exit":
       S.helper = false; S.elevated = false;
-      if (S.scanning || S.imaging) modal("O processo de leitura foi encerrado", "Abra o disco novamente. Se salvou a sessão, você pode continuar dela.");
+      if (S.scanning || S.imaging) modal(t("O processo de leitura foi encerrado"), t("Abra o disco novamente. Se salvou a sessão, você pode continuar dela."));
       S.scanning = false; S.imaging = false;
       break;
   }
@@ -316,7 +324,7 @@ function renderTypeList(st) {
   const total = Object.values(cats).reduce((a, b) => a + b, 0);
   const add = (key, label, n) => {
     const b = el("button");
-    b.append(el("span", null, label), el("span", "muted", (n || 0).toLocaleString("pt-BR")));
+    b.append(el("span", null, t(label)), el("span", "muted", num(n)));
     b.classList.toggle("active", S.category === key);
     b.onclick = () => { S.category = key; renderTypeList(st); reloadList(); };
     nav.append(b);
@@ -372,10 +380,10 @@ async function reloadList() {
     if (!S.treeNode) { renderList(); return; }
     const r = await call({ cmd: "children", node: S.treeNode });
     const f = filters();
-    const t = f.text.toLowerCase();
+    const match = nameMatcher(f.text);
     S.rows = r.items.filter((x) => !x.dir
       && (!f.deleted || x.origin !== "live")
-      && (!t || x.name.toLowerCase().includes(t))
+      && match(x.name)
       && (f.min_confidence !== "high" || x.confidence === "high")
       && (f.min_confidence !== "medium" || x.confidence !== "low"));
     S.total = S.rows.length;
@@ -394,7 +402,7 @@ async function loadPage(offset) {
     S.total = r.total;
     r.items.forEach((it, i) => { S.rows[key + i] = it; });
   } catch (e) {
-    $("list-count").textContent = "Erro: " + e.message;
+    $("list-count").textContent = t("Erro: {e}", { e: e.message });
   }
   renderList();
 }
@@ -414,17 +422,17 @@ function renderList() {
     const cb = el("input");
     cb.type = "checkbox";
     cb.checked = S.selected.has(it.id);
-    cb.setAttribute("aria-label", "Selecionar " + it.name);
+    cb.setAttribute("aria-label", t("Selecionar {name}", { name: it.name }));
     cb.onclick = (e) => { e.stopPropagation(); toggle(it, cb.checked); };
     const name = el("span", "name", it.name);
     if (it.path && S.view === "type") name.append(el("span", "path", it.path));
     name.title = it.path || it.name;
     r.append(el("span").appendChild(cb).parentNode, name, el("span", null, human(it.size)), el("span", null, date(it.mtime)),
-      el("span", "st-" + it.confidence, CONF[it.confidence] || ""));
+      el("span", "st-" + it.confidence, t(CONF[it.confidence] || "")));
     r.onclick = () => { S.current = it.id; renderList(); preview(it); };
     inner.append(r);
   }
-  $("list-count").textContent = S.total.toLocaleString("pt-BR") + " arquivo(s)";
+  $("list-count").textContent = t("{n} arquivo(s)", { n: num(S.total) });
 }
 
 function toggle(it, on) {
@@ -436,8 +444,8 @@ function updateSelection() {
   let bytes = 0;
   for (const v of S.selected.values()) bytes += v;
   $("sel-summary").textContent = S.selected.size
-    ? `${S.selected.size.toLocaleString("pt-BR")} arquivo(s) selecionado(s) · ${human(bytes)}`
-    : "Nenhum arquivo selecionado";
+    ? t("{n} arquivo(s) selecionado(s) · {size}", { n: num(S.selected.size), size: human(bytes) })
+    : t("Nenhum arquivo selecionado");
   $("btn-recover").disabled = S.selected.size === 0;
 }
 
@@ -476,16 +484,16 @@ function hexdump(bytes, max) {
 async function preview(it) {
   const body = $("preview-body"), meta = $("preview-meta");
   if (S.previewUrl) { URL.revokeObjectURL(S.previewUrl); S.previewUrl = null; }
-  body.replaceChildren(el("p", "muted", "Carregando…"));
+  body.replaceChildren(el("p", "muted", t("Carregando…")));
   body.style.flexDirection = "";
   meta.replaceChildren();
-  const addMeta = (k, v) => { if (v) meta.append(el("dt", null, k), el("dd", null, v)); };
+  const addMeta = (k, v) => { if (v) meta.append(el("dt", null, t(k)), el("dd", null, v)); };
   addMeta("Nome", it.name);
   addMeta("Caminho", it.path);
   addMeta("Tamanho", human(it.size));
   addMeta("Data", date(it.mtime));
-  addMeta("Origem", ORIGIN[it.origin]);
-  addMeta("Estado", CONF[it.confidence]);
+  addMeta("Origem", ORIGIN[it.origin] && t(ORIGIN[it.origin]));
+  addMeta("Estado", CONF[it.confidence] && t(CONF[it.confidence]));
   try {
     const media = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|mp4|m4v|mov|webm|mkv|ogv)$/i.test(it.name);
     const r = await call({ cmd: "preview", entry: it.id, max: (media ? 16 : 8) * 1024 * 1024 });
@@ -496,33 +504,33 @@ async function preview(it) {
       S.previewUrl = URL.createObjectURL(new Blob([bytes], { type: r.mime }));
       let m;
       if (r.mime.startsWith("image/")) {
-        m = el("img"); m.alt = "Pré-visualização de " + it.name;
-        m.onerror = () => body.replaceChildren(el("p", "muted", "A imagem não pôde ser exibida: o conteúdo pode estar danificado."));
+        m = el("img"); m.alt = t("Pré-visualização de {name}", { name: it.name });
+        m.onerror = () => body.replaceChildren(el("p", "muted", t("A imagem não pôde ser exibida: o conteúdo pode estar danificado.")));
       } else {
         m = el(r.mime.startsWith("audio/") ? "audio" : "video"); m.controls = true;
-        m.onerror = () => body.replaceChildren(el("p", "muted", "Este conteúdo não pôde ser reproduzido: formato sem suporte no visualizador ou arquivo danificado."));
-        if (r.truncated) body.append(el("p", "muted", "Arquivo grande: só o início (16 MiB) é reproduzido na pré-visualização."));
+        m.onerror = () => body.replaceChildren(el("p", "muted", t("Este conteúdo não pôde ser reproduzido: formato sem suporte no visualizador ou arquivo danificado.")));
+        if (r.truncated) body.append(el("p", "muted", t("Arquivo grande: só o início (16 MiB) é reproduzido na pré-visualização.")));
       }
       m.src = S.previewUrl;
       body.append(m);
     } else if (r.kind === "office") {
       const txt = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-      body.append(el("p", "muted", "Texto extraído do documento (sem formatação)" + (r.truncated ? ", parcial." : ".")));
-      body.append(el("pre", null, txt.trim() ? txt : "(o documento não tem texto legível)"));
+      body.append(el("p", "muted", t(r.truncated ? "Texto extraído do documento (sem formatação), parcial." : "Texto extraído do documento (sem formatação).")));
+      body.append(el("pre", null, txt.trim() ? txt : t("(o documento não tem texto legível)")));
       body.style.flexDirection = "column";
     } else if (r.mime === "text/plain") {
       const txt = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 64 * 1024));
       body.append(el("pre", null, txt));
     } else {
-      const note = el("p", "muted", "Sem pré-visualização para este tipo. Primeiros bytes:");
+      const note = el("p", "muted", t("Sem pré-visualização para este tipo. Primeiros bytes:"));
       body.append(note, el("pre", null, hexdump(bytes, 1024)));
       body.style.flexDirection = "column";
     }
     if (bytes.length && bytes.every((b) => b === 0)) {
-      body.prepend(el("p", "error", "O conteúdo está todo zerado (comum em SSD com TRIM)."));
+      body.prepend(el("p", "error", t("O conteúdo está todo zerado (comum em SSD com TRIM).")));
     }
   } catch (e) {
-    body.replaceChildren(el("p", "error", "Não foi possível ler: " + e.message));
+    body.replaceChildren(el("p", "error", t("Não foi possível ler: {e}", { e: e.message })));
   }
 }
 
@@ -530,21 +538,21 @@ async function recover() {
   const dest = await invoke("pick_folder");
   if (!dest) return;
   $("btn-recover").disabled = true;
-  $("sel-summary").textContent = "Recuperando… não desligue o computador.";
+  $("sel-summary").textContent = t("Recuperando… não desligue o computador.");
   try {
     const r = await call({ cmd: "export", ids: [...S.selected.keys()], dest });
     const box = el("div");
-    box.append(el("p", null, `${r.exported.toLocaleString("pt-BR")} arquivo(s) recuperado(s) (${human(r.bytes)}) em:`));
+    box.append(el("p", null, t("{n} arquivo(s) recuperado(s) ({size}) em:", { n: num(r.exported), size: human(r.bytes) })));
     box.append(el("p", null, r.dest));
     if (r.failed.length) {
-      box.append(el("p", "error", `${r.failed.length} arquivo(s) não puderam ser recuperados:`));
+      box.append(el("p", "error", t("{n} arquivo(s) não puderam ser recuperados:", { n: num(r.failed.length) })));
       const ul = el("ul");
       for (const f of r.failed.slice(0, 50)) ul.append(el("li", null, `${f.path}: ${f.error}`));
       box.append(ul);
     }
-    await modal("Recuperação concluída", box);
+    await modal(t("Recuperação concluída"), box);
   } catch (e) {
-    await modal("Não foi possível recuperar", e.message);
+    await modal(t("Não foi possível recuperar"), e.message);
   }
   updateSelection();
 }
@@ -553,42 +561,42 @@ async function recover() {
 async function report() {
   const format = await new Promise((res) => {
     const box = el("div");
-    box.append(el("p", null, "Gera a lista dos arquivos encontrados, com os filtros atuais, numa pasta à sua escolha."));
+    box.append(el("p", null, t("Gera a lista dos arquivos encontrados, com os filtros atuais, numa pasta à sua escolha.")));
     const row = el("div", "row gap");
-    const b1 = el("button", "primary", "HTML (para ler ou imprimir)");
-    const b2 = el("button", null, "CSV (para planilha)");
+    const b1 = el("button", "primary", t("HTML (para ler ou imprimir)"));
+    const b2 = el("button", null, t("CSV (para planilha)"));
     b1.onclick = () => { $("modal").hidden = true; res("html"); };
     b2.onclick = () => { $("modal").hidden = true; res("csv"); };
     row.append(b1, b2);
     box.append(row);
-    modal("Relatório", box).then(() => res(null));
-    $("modal-ok").textContent = "Cancelar";
-  }).finally(() => { $("modal-ok").textContent = "OK"; });
+    modal(t("Relatório"), box).then(() => res(null));
+    $("modal-ok").textContent = t("Cancelar");
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
   if (!format) return;
   const dest = await invoke("pick_folder");
   if (!dest) return;
   try {
     const r = await call({ cmd: "report", dest, format, category: S.category, ...filters() });
-    await modal("Relatório criado", `${r.rows.toLocaleString("pt-BR")} arquivo(s) listado(s) em ${r.path}`);
+    await modal(t("Relatório criado"), t("{n} arquivo(s) listado(s) em {path}", { n: num(r.rows), path: r.path }));
   } catch (e) {
-    await modal("Não foi possível criar o relatório", e.message);
+    await modal(t("Não foi possível criar o relatório"), e.message);
   }
 }
 
 async function saveSession() {
-  const path = await invoke("save_file");
+  const path = await invoke("save_file", { names: [t("Sessão do MasterRecover"), t("recuperacao")] });
   if (!path) return;
   try {
     await call({ cmd: "save_session", path });
-    await modal("Sessão salva", "Você pode fechar o programa e continuar depois pelo passo 1, em “Continuar uma recuperação salva”.");
+    await modal(t("Sessão salva"), t("Você pode fechar o programa e continuar depois pelo passo 1, em “Continuar uma recuperação salva”."));
   } catch (e) {
-    await modal("Não foi possível salvar a sessão", e.message);
+    await modal(t("Não foi possível salvar a sessão"), e.message);
   }
 }
 
 async function loadSession() {
   step1Error("");
-  const path = await invoke("pick_file", { kind: "session" });
+  const path = await invoke("pick_file", { kind: "session", names: [t("Sessão do MasterRecover")] });
   if (!path) return;
   try {
     await ensureHelper(false);
@@ -604,7 +612,7 @@ async function loadSession() {
     S.deep = !!st.carve;
     await showResults();
     if (st.carve && !st.carve.done) {
-      const go = await confirmBox("A varredura profunda desta sessão não terminou. Continuar de onde parou?");
+      const go = await confirmBox(t("A varredura profunda desta sessão não terminou. Continuar de onde parou?"));
       if (go) {
         showScanScreen({ source: { path: "", size: st.carve.len }, volumes: st.volumes, warnings: [] });
         $("btn-results").disabled = false;
@@ -621,14 +629,14 @@ function confirmBox(text) {
   return new Promise((res) => {
     const box = el("div");
     box.append(el("p", null, text));
-    const no = el("button", "ghost", "Agora não");
+    const no = el("button", "ghost", t("Agora não"));
     const row = el("div", "row gap");
     row.append(no);
     box.append(row);
     no.onclick = () => { $("modal").hidden = true; res(false); };
-    modal("Continuar?", box).then(() => res(true));
-    $("modal-ok").textContent = "Continuar";
-  }).finally(() => { $("modal-ok").textContent = "OK"; });
+    modal(t("Continuar?"), box).then(() => res(true));
+    $("modal-ok").textContent = t("Continuar");
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
 }
 
 // ------------------------------------------------------------------ sobre
@@ -647,7 +655,7 @@ async function showAbout() {
 
 function bind() {
   $("card-image").onclick = async () => {
-    const p = await invoke("pick_file", { kind: "image" });
+    const p = await invoke("pick_file", { kind: "image", names: [t("Imagens de disco"), t("Todos os arquivos")] });
     if (p) openSource(p, false);
   };
   $("card-session").onclick = loadSession;
@@ -655,9 +663,9 @@ function bind() {
     $(id).onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $(id).click(); } };
   }
   $("btn-pause").onclick = async () => {
-    const paused = $("btn-pause").textContent === "Continuar";
-    await call({ cmd: paused ? "resume" : "pause" });
-    $("btn-pause").textContent = paused ? "Pausar" : "Continuar";
+    await call({ cmd: S.paused ? "resume" : "pause" });
+    S.paused = !S.paused;
+    $("btn-pause").textContent = t(S.paused ? "Continuar" : "Pausar");
   };
   $("btn-stop").onclick = () => call({ cmd: "stop" });
   $("btn-results").onclick = showResults;
@@ -680,6 +688,46 @@ function bind() {
   document.onkeydown = (e) => { if (e.key === "Escape" && !$("modal").hidden) $("modal-ok").click(); };
 }
 
+// ------------------------------------------------------------------ idioma
+
+/** Busca dentro de uma pasta (modo "Por pasta"): mesma sintaxe da busca do motor. */
+function nameMatcher(text) {
+  const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/ß/g, "ss");
+  const terms = (text.match(/-?"[^"]*"?|\S+/g) || []).map((w) => {
+    const neg = w.length > 1 && w.startsWith("-");
+    const parts = fold((neg ? w.slice(1) : w).replace(/"/g, "")).split("*").filter(Boolean);
+    return { neg, parts };
+  }).filter((x) => x.parts.length);
+  const has = (h, parts) => { let at = 0; for (const p of parts) { const i = h.indexOf(p, at); if (i < 0) return false; at = i + p.length; } return true; };
+  return (name) => { const h = fold(name); return terms.every((x) => has(h, x.parts) !== x.neg); };
+}
+
+async function setLanguage(code) {
+  setLang(code);
+  applyStatic();
+  $("btn-pause").textContent = t(S.paused ? "Continuar" : "Pausar");
+  if ($("modal").hidden) $("modal-ok").textContent = t("OK");
+  updateSelection();
+  try { if (S.helper) await call({ cmd: "set_lang", lang: LANG }); } catch { /* helper antigo: mensagens em português */ }
+  if (!$("step1").hidden) loadDisks();
+  if (!$("step3").hidden) refreshResults();
+}
+
+function bindLanguage() {
+  const sel = $("lang");
+  for (const [code, name] of Object.entries(LANGS)) {
+    const o = el("option", null, name); o.value = code; sel.append(o);
+  }
+  sel.value = LANG;
+  sel.onchange = () => setLanguage(sel.value);
+  applyStatic();
+  $("modal-ok").textContent = t("OK");
+  $("btn-pause").textContent = t("Pausar");
+  $("scan-title").textContent = t("Procurando arquivos…");
+  updateSelection();
+}
+
 listen("helper-event", onEvent);
+bindLanguage();
 bind();
 loadDisks();
