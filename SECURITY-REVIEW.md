@@ -549,3 +549,50 @@ leitura SMART em disco real exige root/admin e não foi feita.
 - Texto vindo do disco (nomes GPT, caminhos de arquivos) vai para a tela só como texto
   (`textContent`/`title`), nunca como HTML; caracteres de controle dos nomes GPT são
   descartados.
+
+## Verificação da Fase 3 — seção 18.6 (2026-12-15)
+
+Revisão do que entrou na Fase 3 (XFS, Btrfs, HFS+, JPEG partido, LUKS, BitLocker,
+leitura adiante, modo avançado), com foco em entradas hostis e custo.
+
+**Correções:**
+- LUKS2/Argon2: cada parâmetro tinha limite, mas o produto não. Um cabeçalho com 4 GiB ×
+  1000 passadas passava e prendia a tentativa de senha por horas. Agora o trabalho total
+  (memória × passadas) tem teto de 64 GiB·passada, dezenas de segundos; o cryptsetup
+  calibra ~2 s. Teste `argon2_total_work_is_capped`.
+- Argon2: a memória (até 4 GiB) agora é reservada com `try_reserve`. Se faltar memória,
+  a tentativa devolve um erro em vez de abortar o processo.
+- Decifragem: sem alocação por setor, e o BitLocker lê trechos contíguos de uma vez em vez
+  de 512 bytes por leitura. Um disco cifrado grande deixa de ser 2 a 5 vezes mais lento
+  que um em claro. LUKS: 4,90 s → 2,12 s (em claro: 2,07 s). BitLocker XTS: 2,80 s →
+  1,20 s. Windows 7 com difusor: 5,59 s → 2,33 s. Um teste novo confere, no volume
+  inteiro das 5 imagens, que a leitura em lote é idêntica à leitura setor a setor.
+
+**Fuzzing (mutação aleatória; nenhum pânico, nenhum travamento):**
+
+| Alvo | Execuções | Mais lenta | Observação |
+|---|---|---|---|
+| Imagens de todos os FS, inclusive XFS, Btrfs e HFS+ | 37 500 | — | |
+| Contêineres E01/VHDX | 6 000 | — | |
+| Parsers pequenos | 30 000 | 72 ms | |
+| JPEG partido | 2 000 | 0,52 s | |
+| Metadados BitLocker | 500 | 2,6 s | stretch legítimo de várias cópias |
+| Cabeçalhos LUKS | 1 500 | 7,6 s | antes do teto do Argon2 |
+| IPC do helper | 30 000 pedidos | — | com os comandos novos `hex`, `sector_map` e `scan_at` |
+
+**Ferramentas:**
+- `cargo clippy -D warnings` sem avisos em Linux e Windows (`x86_64-pc-windows-gnu`).
+- Testes da workspace passando.
+- `cargo deny check`: advisories, bans, licenses e sources OK.
+- `cargo audit`: 0 vulnerabilidades. Os mesmos 3 avisos de antes, todos da pilha GTK do
+  Tauri.
+- `check_readonly.sh`: 49/49 imagens com SHA-256 igual antes e depois. A checagem agora
+  também desbloqueia e lê inteiras três imagens BitLocker.
+- Somente leitura: as fontes decifradas (LUKS e BitLocker) e o modo avançado só implementam
+  `BlockSource`, que não tem método de escrita.
+
+**Riscos residuais:**
+- O PBKDF2 aceita até 50 milhões de iterações (~1 minuto por tentativa num cabeçalho
+  hostil). Esse custo só existe quando o usuário digita uma senha para esse volume.
+- HFS+ e BitLocker não foram testados com discos reais do macOS e do Windows: só com
+  imagens públicas e as geradas aqui.

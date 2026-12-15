@@ -35,6 +35,10 @@ const MAX_PBKDF2_ITER: u32 = 50_000_000;
 const MAX_ARGON_MEM_KIB: u32 = 4 * 1024 * 1024;
 const MAX_ARGON_TIME: u32 = 1000;
 const MAX_ARGON_LANES: u32 = 64;
+/// Trabalho total do Argon2 (memória × passadas, em KiB): 64 GiB, dezenas de segundos.
+/// O cryptsetup calibra ~2 s (ex.: 1 GiB × 4 passadas = 4 GiB); só os limites separados
+/// deixariam um cabeçalho pedir 4 GiB × 1000 passadas (horas).
+const MAX_ARGON_WORK_KIB: u64 = 64 * 1024 * 1024;
 const MAX_STRIPES: u64 = 65_536;
 const MAX_KEY: usize = 64;
 const MAX_KEYSLOTS: usize = 32;
@@ -365,7 +369,14 @@ fn derive(kdf: &Value, pw: &[u8], out: &mut [u8]) -> Result<(), UnlockError> {
     };
     let get = |k: &str| u32::try_from(num(field(kdf, k)).unwrap_or(0)).unwrap_or(u32::MAX);
     let (t, m, p) = (get("time"), get("memory"), get("cpus"));
-    if t == 0 || t > MAX_ARGON_TIME || m == 0 || m > MAX_ARGON_MEM_KIB || p == 0 || p > MAX_ARGON_LANES {
+    if t == 0
+        || t > MAX_ARGON_TIME
+        || m == 0
+        || m > MAX_ARGON_MEM_KIB
+        || p == 0
+        || p > MAX_ARGON_LANES
+        || u64::from(m) * u64::from(t) > MAX_ARGON_WORK_KIB
+    {
         return Err(corrupt(format!("Argon2 com tempo {t}, memória {m} KiB, {p} threads")));
     }
     let params = argon2::Params::new(m, t, p, Some(out.len())).map_err(|e| corrupt(format!("Argon2: {e}")))?;
@@ -602,6 +613,17 @@ impl BlockSource for LuksSource {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::cast_possible_truncation)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn argon2_total_work_is_capped() {
+        let kdf = |t: u32, m: u32| serde_json::json!({ "type": "argon2id", "salt": "AAAAAAAAAAAAAAAAAAAAAA==", "time": t, "memory": m, "cpus": 4 });
+        let mut out = [0u8; 32];
+        // Cada valor dentro do limite, mas 4 GiB × 1000 passadas levaria horas.
+        assert!(matches!(derive(&kdf(1000, 4 * 1024 * 1024), b"x", &mut out), Err(UnlockError::Corrupt(_))));
+        assert!(matches!(derive(&kdf(17, 4 * 1024 * 1024), b"x", &mut out), Err(UnlockError::Corrupt(_))));
+        // Parâmetros pequenos e válidos seguem funcionando.
+        assert!(derive(&kdf(4, 1024), b"x", &mut out).is_ok());
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
