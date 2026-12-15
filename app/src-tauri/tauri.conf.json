@@ -36,9 +36,9 @@
     ],
     "category": "Utility",
     "shortDescription": "Recuperação de dados",
-    "longDescription": "Recupera arquivos excluídos, formatados e de partições perdidas, sem nunca gravar no disco de origem.",
-    "publisher": "MasterRecover",
-    "copyright": "Copyright (c) 2026 jsgurgel — Licença MIT",
+    "longDescription": "Recupera arquivos excluídos e, pela varredura profunda, arquivos de discos formatados ou com partições perdidas, sem nunca gravar no disco de origem.",
+    "publisher": "Jairo dos Santos Gurgel",
+    "copyright": "Copyright (c) 2026 Jairo dos Santos Gurgel — Licença MIT",
     "linux": {
       "deb": {
         "depends": [
