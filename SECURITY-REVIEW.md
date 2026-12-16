@@ -630,3 +630,35 @@ fuzzing de IPC ganhou os campos `paths`, `raid` e `lv`.
 - Os conjuntos md foram gerados por script, conferido com o código do kernel (ordem da
   síndrome Q, layouts). Não houve teste com arrays do `mdadm` nem de controladoras.
 - O `data_offset` do dm-raid só tem teste sintético.
+
+## Reparo de arquivos (2026-12-15)
+
+Código novo (`rk-repair`) que lê arquivos danificados, tratados como hostis, e grava um
+arquivo novo.
+
+**Onde roda:** no processo da interface, sem privilégios, e não no helper, que pode estar
+elevado. O reparo só alcança o que o próprio usuário alcança. Um pânico é contido e vira
+mensagem de erro.
+
+**Gravação:** o original é aberto só para leitura. O destino é criado com `create_new`:
+nunca sobrescreve um arquivo nem segue um link existente. Se o reparo falha ou é
+cancelado, só o arquivo que ele mesmo criou é apagado.
+
+**Problema achado no fuzzing e corrigido:** um PDF com milhões de objetos sem fim prendia o
+reparo por minutos, porque cada objeto relia 64 KiB. A leitura agora é linear no tamanho
+do arquivo (de 357 s para poucos segundos). Teste `expensive_inputs_are_bounded`.
+
+**Limites:** índice da referência até 256 MiB; 20 milhões de amostras; quadro até 8 vezes o
+maior da referência (mínimo 512 KiB); documento até 1 GiB; parte descompactada até 512 MiB
+e 1 GiB no total; 65 mil partes; 8 388 607 objetos de PDF; fluxo de objetos até 256 MiB.
+
+**Nomes de partes do ZIP:** nomes absolutos, com `..`, barra invertida ou caracteres de
+controle são descartados. Partes cifradas são ignoradas.
+
+**Fuzzing** (`fuzz_repair.rs`): 1 000 execuções com vídeos e índices de referência mutados e
+1 000 com documentos e PDF mutados, sem pânico nem travamento.
+
+**Tabelas do AAC:** valores do padrão ISO/IEC 14496-3, extraídos do vo-aacenc (Apache-2.0).
+O gerador conferiu que cada tabela é completa e sem códigos ambíguos (soma de Kraft igual a 1).
+
+**Dependência nova:** nenhuma no projeto; `flate2` já era usada por outra dependência.

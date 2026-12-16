@@ -2057,6 +2057,7 @@ dependencies = [
 name = "masterrecover"
 version = "0.1.0"
 dependencies = [
+ "rk-repair",
  "serde",
  "serde_json",
  "tauri",
@@ -2940,6 +2941,7 @@ dependencies = [
  "rk-engine",
  "rk-fs",
  "rk-part",
+ "rk-repair",
  "serde_json",
  "sha2 0.10.9",
  "zeroize",
@@ -3019,6 +3021,14 @@ dependencies = [
  "crc32fast",
  "rk-block",
  "rk-part",
+]
+
+[[package]]
+name = "rk-repair"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
 ]
 
 [[package]]

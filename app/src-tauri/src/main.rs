@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -296,6 +297,9 @@ fn pick_file(app: AppHandle, kind: String, names: Option<Vec<String>>) -> Option
         "image" => d
             .add_filter(label(&names, 0, "Imagens de disco"), &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01"])
             .add_filter(label(&names, 1, "Todos os arquivos"), &["*"]),
+        "video" => d
+            .add_filter(label(&names, 0, "Vídeos"), &["mp4", "mov", "m4v", "3gp", "MP4", "MOV", "M4V", "3GP"])
+            .add_filter(label(&names, 1, "Todos os arquivos"), &["*"]),
         "session" => d.add_filter(label(&names, 0, "Sessão do MasterRecover"), &["mrsession"]),
         _ => d,
     };
@@ -314,13 +318,73 @@ fn save_file(app: AppHandle, names: Option<Vec<String>>) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// Onde salvar um arquivo reparado; `name` é só a sugestão.
+#[tauri::command(async)]
+fn save_as(app: AppHandle, name: String) -> Option<String> {
+    let name = label(&Some(vec![name]), 0, "reparado").replace(['/', '\\', ':'], "_");
+    app.dialog().file().set_file_name(name).blocking_save_file().map(|p| p.to_string())
+}
+
+/// Reparo em andamento: um por vez, com cancelamento.
+#[derive(Default)]
+struct RepairState {
+    running: AtomicBool,
+    cancel: AtomicBool,
+}
+
+/// Repara um arquivo recuperado. Roda neste processo, sem privilégios: só alcança o que o
+/// próprio usuário alcança, e o helper (que pode estar elevado) não grava em seu nome.
+#[tauri::command]
+async fn repair_file(app: AppHandle, file: String, reference: Option<String>, out: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<RepairState>();
+        if st.running.swap(true, Ordering::SeqCst) {
+            return Err("já há um reparo em andamento".to_string());
+        }
+        st.cancel.store(false, Ordering::SeqCst);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rk_repair::repair_file(&PathBuf::from(file), reference.map(PathBuf::from).as_deref(), &PathBuf::from(out), &mut |done, total| {
+                let _ = app.emit("helper-event", json!({ "event": "repair_progress", "done": done, "total": total }));
+                !st.cancel.load(Ordering::SeqCst)
+            })
+        }));
+        st.running.store(false, Ordering::SeqCst);
+        match r {
+            Ok(Ok((kind, n))) => Ok(json!({
+                "kind": match kind { rk_repair::Kind::Video => "video", rk_repair::Kind::Document => "document", rk_repair::Kind::Pdf => "pdf" },
+                "tracks": n.tracks, "seconds": n.seconds, "skipped": n.skipped,
+                "kept": n.kept, "lost": n.lost, "notes": n.list.iter().take(200).collect::<Vec<_>>(),
+            })),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("erro interno durante o reparo".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn repair_cancel(st: State<'_, RepairState>) {
+    st.cancel.store(true, Ordering::SeqCst);
+}
+
 fn main() {
     let state = HelperState::default();
     let on_exit = state.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
-        .invoke_handler(tauri::generate_handler![helper_start, helper_call, pick_folder, pick_file, save_file])
+        .manage(RepairState::default())
+        .invoke_handler(tauri::generate_handler![
+            helper_start,
+            helper_call,
+            pick_folder,
+            pick_file,
+            save_file,
+            save_as,
+            repair_file,
+            repair_cancel
+        ])
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title("MasterRecover");

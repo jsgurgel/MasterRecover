@@ -30,6 +30,7 @@ cargo test --workspace
 ./testdata/measure_luks.sh         # excluídos de dentro dos volumes LUKS, com a senha
 ./testdata/get_bitlocker.sh        # baixa imagens BitLocker reais (Windows 7/8/10) do projeto BitCracker
 python3 -I testdata/gen_raid.py    # conjuntos RAID 0/1/4/5/6/10, linear e LVM (com e sem metadados)
+./testdata/gen_repair.sh && ./testdata/measure_repair.sh   # vídeos e documentos danificados (ffmpeg, LibreOffice)
 ./testdata/measure_raid.sh         # volume montado idêntico à origem, inclusive com discos faltando
 ```
 
@@ -66,6 +67,7 @@ rk image <fonte> --out <pasta> [--name N]     # copia para N.img + N.map (setore
 rk scan <fonte> --key-file <arquivo>          # LUKS/BitLocker: analisa os dados decifrados (`-` lê a senha da entrada)
 rk scan <disco1> --member <disco2> --member <disco3>   # RAID: md reconhecido, ou parâmetros deduzidos
 rk scan <disco1> --member missing --member <disco3> --raid 5,64K,ls   # RAID informado, com um disco ausente
+rk repair <arquivo> --out <novo> [--reference <video>]  # vídeo sem índice, documento ou PDF com defeito
 rk scan <disco> --lv <grupo>/<volume>         # volume lógico do LVM
 ```
 
@@ -301,6 +303,36 @@ Os conjuntos md foram gerados pelos scripts deste repositório, seguindo o forma
 Storage Spaces e discos dinâmicos do Windows, RAID 10 "far" e "offset", o trecho final de
 md RAID 0 com discos de tamanhos diferentes (há aviso), e volumes LVM thin, cache, snapshot e VDO.
 
+## Reparo de arquivos
+
+**Reparar um arquivo que não abre** (tela inicial, ou `rk repair`) grava um arquivo novo e
+não altera o original.
+
+- **Vídeo MP4/MOV sem índice** (gravação interrompida, bateria que acabou, fim do arquivo
+  perdido): o índice é refeito a partir dos próprios dados. É preciso um **vídeo de
+  referência**, que abra normalmente, da mesma câmera e no mesmo modo; dele vêm só os
+  parâmetros de gravação. Vídeo em H.264, HEVC, ProRes e Motion JPEG; som em AAC-LC e PCM.
+- **DOCX, XLSX, PPTX, ODT, ODS, ODP e EPUB**: as partes íntegras são copiadas, e o texto
+  cortado é fechado no último parágrafo ou linha completa. As partes de ligação que o
+  Office exige são refeitas se faltarem.
+- **PDF**: a tabela de referências é refeita a partir dos objetos achados no arquivo,
+  inclusive os comprimidos (PDF 1.5 em diante). Se o catálogo se perdeu, é refeito.
+
+| Cenário (`measure_repair.sh`) | Resultado |
+|---|---|
+| Vídeo sem índice: H.264 (3 variações), H.264 com PCM, HEVC, ProRes, Motion JPEG | 7/7: todos os quadros e o som idênticos e no instante certo |
+| Vídeo sem índice e com 64 KiB de lixo no meio | 341/360 quadros e 535/564 blocos de som |
+| Vídeo sem índice e sem os primeiros 100 KB (7%) | 331/360 quadros e 521/564 blocos de som |
+| DOCX, ODT e XLSX sem o índice do ZIP | 1500/1500 linhas |
+| DOCX, ODT e XLSX danificados ou cortados a 60% do texto | 888 a 906 de 1500 linhas, as anteriores ao dano |
+| PDF sem a tabela, ou sem os 30% finais | 1500/1500 linhas |
+| PDF sem os primeiros 200 bytes | 1480/1500 linhas |
+
+Os vídeos de teste foram gerados com o `ffmpeg`; **falta medir com gravações interrompidas
+de câmeras e celulares reais**. Ficam de fora: trilhas de metadados (GPS, telemetria),
+a segunda trilha de áudio, som em AC-3, arquivos do Office 97-2003
+(DOC, XLS, PPT) e PDF cortado em que a lista de páginas estava no trecho perdido.
+
 ## Modo avançado
 
 Na tela de resultados, **Modo avançado** mostra:
@@ -349,6 +381,7 @@ e a tabela zerada), as quatro partições voltam, com 15 de 15 arquivos em cada.
 - `crates/rk-carve`: carving com validação estrutural.
 - `crates/rk-crypt`: volumes LUKS1/LUKS2 e BitLocker abertos com a senha (decifra na leitura).
 - `crates/rk-raid`: RAID (md, deduzido ou informado) e LVM montados em memória.
+- `crates/rk-repair`: reparo de MP4/MOV sem índice, documentos ZIP e PDF.
 - `crates/rk-cli`: binário `rk`.
 - `testdata/`: gerador de corpus e imagens (ext4 com exclusões, FAT32, exFAT, NTFS, discos MBR e GPT) e a checagem de somente leitura.
 - `.github/workflows/ci.yml`: clippy com lints de segurança, testes em Linux e Windows, checagem de imagens, cargo-deny e cargo-audit.

@@ -1,0 +1,14 @@
+[package]
+name = "rk-repair"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast = "1"
+flate2 = "1"

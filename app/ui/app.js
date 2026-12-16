@@ -327,6 +327,93 @@ async function raidOpen() {
   if (chosen) await openReq(chosen.base, chosen.elevate);
 }
 
+/** Diálogo de reparo: arquivo, referência (vídeo) e destino. O original não é alterado. */
+async function repairOpen() {
+  const box = el("div");
+  box.append(el("p", null, t("O reparo grava um arquivo novo; o original não é alterado. Salve em outro disco se ainda for recuperar arquivos deste.")));
+  const st = { file: null, reference: null };
+  const line = (label, kind, key, names) => {
+    const row = el("div", "row gap wrap");
+    const b = el("button", "ghost", label);
+    const v = el("span", "muted", t("nenhum arquivo escolhido"));
+    b.onclick = async () => {
+      const p = await invoke("pick_file", { kind, names });
+      if (p) { st[key] = p; v.textContent = p; sync(); }
+    };
+    row.append(b, v);
+    box.append(row);
+    return { row, b };
+  };
+  const file = line(t("Arquivo com defeito…"), "any", "file", []);
+  const ref = line(t("Vídeo de referência…"), "video", "reference", [t("Vídeos"), t("Todos os arquivos")]);
+  const hint = el("p", "muted", t("A referência é um vídeo que abre normalmente, gravado pela mesma câmera ou celular, na mesma resolução. Dele vêm só os parâmetros de gravação."));
+  box.append(hint);
+  const isVideo = () => /\.(mp4|mov|m4v|3gp|m4a)$/i.test(st.file || "");
+  const sync = () => { ref.row.hidden = hint.hidden = !isVideo(); };
+  sync();
+  const bar = el("div", "progress"), fill = el("div");
+  bar.setAttribute("role", "progressbar"); bar.hidden = true; fill.className = "bar";
+  bar.append(fill);
+  const err = el("p", "error");
+  err.setAttribute("role", "alert"); err.hidden = true;
+  const cancel = el("button", "ghost", t("Cancelar"));
+  const row = el("div", "row gap");
+  row.append(cancel);
+  box.append(bar, err, row);
+  const fail = (m) => { err.textContent = m; err.hidden = false; };
+  let busy = false;
+  const result = await new Promise((res) => {
+    const finish = (v) => { $("modal").hidden = true; res(v); };
+    cancel.onclick = () => { if (busy) invoke("repair_cancel"); else finish(null); };
+    const ok = async () => {
+      $("modal").hidden = false;
+      if (busy) return;
+      err.hidden = true;
+      if (!st.file) return fail(t("Escolha o arquivo com defeito."));
+      if (isVideo() && !st.reference) return fail(t("Escolha o vídeo de referência."));
+      const base = st.file.split(/[\\/]/).pop();
+      const dot = base.lastIndexOf(".");
+      const name = dot > 0 ? `${base.slice(0, dot)}_${t("reparado")}${base.slice(dot)}` : `${base}_${t("reparado")}`;
+      const out = await invoke("save_as", { name });
+      if (!out) return;
+      busy = true;
+      S.repairBar = fill; fill.style.width = "0"; bar.hidden = false;
+      $("modal-ok").disabled = file.b.disabled = ref.b.disabled = true;
+      try {
+        const r = await invoke("repair_file", { file: st.file, reference: isVideo() ? st.reference : null, out });
+        finish({ r, out });
+      } catch (e) {
+        fail(tm(e));
+      } finally {
+        busy = false; S.repairBar = null; bar.hidden = true;
+        $("modal-ok").disabled = file.b.disabled = ref.b.disabled = false;
+      }
+    };
+    modal(t("Reparar um arquivo que não abre"), box);
+    $("modal-ok").onclick = ok;
+    $("modal-ok").textContent = t("Reparar");
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
+  if (!result) return;
+  const { r, out } = result;
+  const done = el("div");
+  if (r.kind === "video") {
+    const secs = Math.round(r.seconds || 0);
+    done.append(el("p", null, t("Vídeo refeito com {t} de duração.", { t: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` })));
+    if (r.skipped) done.append(el("p", "muted", t("{n} de dados não foram reconhecidos (trechos danificados ou de outra trilha).", { n: human(r.skipped) })));
+  } else if (r.kind === "document") {
+    done.append(el("p", null, t("Partes íntegras: {a}. Partes danificadas: {b}.", { a: r.kept, b: r.lost })));
+  } else {
+    done.append(el("p", null, t("Objetos do PDF reaproveitados: {n}.", { n: r.kept })));
+  }
+  if (r.notes.length) {
+    const ul = el("ul", "muted");
+    for (const n of r.notes.slice(0, 12)) ul.append(el("li", null, tm(n)));
+    done.append(ul);
+  }
+  done.append(el("p", null, t("Salvo em: {p}", { p: out })));
+  modal(t("Reparo concluído"), done);
+}
+
 /** Pede uma senha; devolve o texto ou null (cancelado). */
 function passwordBox(title, text, error) {
   return new Promise((res) => {
@@ -488,6 +575,9 @@ function onEvent(ev) {
       S.imaging = false;
       $("btn-results").hidden = false;
       modal(t("Não foi possível copiar o disco"), p.error || t("erro desconhecido")).then(() => goStep(1));
+      break;
+    case "repair_progress":
+      if (S.repairBar && p.total) S.repairBar.style.width = ((p.done / p.total) * 100).toFixed(1) + "%";
       break;
     case "paused":
       $("scan-phase").textContent = t("Pausado. Você pode salvar a sessão e continuar depois.");
@@ -1028,7 +1118,8 @@ function bind() {
   };
   $("card-session").onclick = loadSession;
   $("card-raid").onclick = raidOpen;
-  for (const id of ["card-image", "card-raid", "card-session"]) {
+  $("card-repair").onclick = repairOpen;
+  for (const id of ["card-image", "card-raid", "card-session", "card-repair"]) {
     $(id).onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $(id).click(); } };
   }
   $("btn-pause").onclick = async () => {

@@ -21,6 +21,7 @@ rk-part = { path = "../rk-part" }
 rk-fs = { path = "../rk-fs" }
 rk-carve = { path = "../rk-carve" }
 rk-engine = { path = "../rk-engine" }
+rk-repair = { path = "../rk-repair" }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"

@@ -202,6 +202,17 @@ enum Cmd {
         #[arg(long)]
         deleted: bool,
     },
+    /// Repara um arquivo recuperado com defeito, gravando um arquivo novo: vídeo MP4/MOV
+    /// sem índice, documento do Office/LibreOffice ou PDF com a estrutura quebrada.
+    Repair {
+        file: PathBuf,
+        /// Arquivo a criar (não pode existir).
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Vídeo íntegro gravado pela mesma câmera, no mesmo modo (obrigatório para vídeo).
+        #[arg(short, long)]
+        reference: Option<PathBuf>,
+    },
 }
 
 fn parse_u64(s: &str) -> Result<u64, String> {
@@ -262,6 +273,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     d.model.as_deref().unwrap_or("-"),
                     access
                 );
+            }
+        }
+        Cmd::Repair { file, out, reference } => {
+            let (kind, n) = rk_repair::repair_file(&file, reference.as_deref(), &out, &mut |_, _| true)?;
+            match kind {
+                rk_repair::Kind::Video => {
+                    let t: Vec<String> = n.tracks.iter().map(|(c, k)| format!("{c}: {k} quadros")).collect();
+                    println!("Vídeo reparado: {:.1} s; {}", n.seconds.unwrap_or(0.0), t.join("; "));
+                    if n.skipped > 0 {
+                        println!("Dados não reconhecidos: {}", human(n.skipped));
+                    }
+                }
+                rk_repair::Kind::Document => println!("Documento reparado: {} partes íntegras, {} danificadas", n.kept, n.lost),
+                rk_repair::Kind::Pdf => println!("PDF reparado: {} objetos", n.kept),
+            }
+            for w in &n.list {
+                println!("aviso: {w}");
             }
         }
         Cmd::Info { source } => {
