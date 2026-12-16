@@ -22,6 +22,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lints de segurança (clippy, avisos = erro)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Interface (traduções e botões)
+        run: node app/check-ui.js
       - name: Testes
         run: cargo test --workspace
       - name: Build release

@@ -1147,8 +1147,8 @@ function bind() {
   $("adv-scan").onclick = scanHere;
   $("tab-type").onclick = () => { S.view = "type"; $("tab-type").classList.add("active"); $("tab-tree").classList.remove("active"); $("type-list").hidden = false; $("tree").hidden = true; reloadList(); };
   $("tab-tree").onclick = async () => { S.view = "tree"; $("tab-tree").classList.add("active"); $("tab-type").classList.remove("active"); $("type-list").hidden = true; $("tree").hidden = false; S.treeNode = null; await renderTreeRoots(); reloadList(); };
-  let t;
-  $("search").oninput = () => { clearTimeout(t); t = setTimeout(reloadList, 250); };
+  let searchTimer; // nunca "t": esconderia a função de tradução
+  $("search").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(reloadList, 250); };
   $("f-deleted").onchange = reloadList;
   $("f-conf").onchange = reloadList;
   $("sel-all").onchange = (e) => selectAll(e.target.checked);
