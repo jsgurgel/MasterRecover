@@ -3,6 +3,13 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build-test:
     strategy:
@@ -12,36 +19,36 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.93.1
         with:
           components: clippy, rustfmt
       - name: Dependências do WebKitGTK
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Formatação
-        run: cargo fmt --all -- --check
+        run: .github/run.sh cargo fmt --all -- --check
       - name: Lints de segurança (clippy, avisos = erro)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: .github/run.sh cargo clippy --workspace --all-targets -- -D warnings
       - name: Interface (traduções e botões)
-        run: node app/check-ui.js
+        run: .github/run.sh node app/check-ui.js
       - name: Testes
-        run: cargo test --workspace
+        run: .github/run.sh cargo test --workspace
       - name: Build release
-        run: cargo build --workspace --release
+        run: .github/run.sh cargo build --workspace --release
 
   images-readonly:
     runs-on: ubuntu-latest
     needs: build-test
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.93.1
       - name: Ferramentas de sistema de arquivos
         run: sudo apt-get update && sudo apt-get install -y dosfstools exfatprogs ntfs-3g e2fsprogs fdisk
-      - run: cargo build --release -p rk-cli
+      - run: .github/run.sh cargo build --release -p rk-cli
       - name: Gerar imagens de teste
-        run: ./testdata/gen_images.sh
+        run: .github/run.sh ./testdata/gen_images.sh
       - name: Verificar que nenhuma imagem é modificada
-        run: RK=../target/release/rk ./testdata/check_readonly.sh
+        run: RK=../target/release/rk .github/run.sh ./testdata/check_readonly.sh
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -64,7 +71,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.93.1
       - name: Dependências do WebKitGTK
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev
@@ -78,7 +85,7 @@ jobs:
           mkdir -p app/src-tauri/binaries
           cp "target/release/rk-helper$EXT" "app/src-tauri/binaries/rk-helper-$TRIPLE$EXT"
       - working-directory: app/src-tauri
-        run: cargo tauri build --bundles ${{ matrix.bundles }} --config tauri.bundle.conf.json
+        run: ../../.github/run.sh cargo tauri build --bundles ${{ matrix.bundles }} --config tauri.bundle.conf.json
       - uses: actions/upload-artifact@v4
         with:
           name: pacote-${{ matrix.bundles }}
