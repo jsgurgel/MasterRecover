@@ -1,0 +1,5 @@
+# Fim de linha igual em Windows e Linux (scripts .sh e testes comparam bytes).
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.wasm binary
