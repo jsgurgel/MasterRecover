@@ -46,12 +46,44 @@ const DICT = {
   "Discos e unidades": ["Disks and drives", "Discos y unidades"],
   "Procurando discos…": ["Looking for disks…", "Buscando discos…"],
   "Arquivo de imagem de disco": ["Disk image file", "Archivo de imagen de disco"],
-  ".img, .dd, .raw, .iso, .vhdx, .E01 — a forma mais segura para discos com defeito":
-    [".img, .dd, .raw, .iso, .vhdx, .E01 — the safest way for failing disks", ".img, .dd, .raw, .iso, .vhdx, .E01 — la forma más segura para discos con fallos"],
+  ".img, .dd, .raw, .iso, .vhdx, .E01, .aff4 — a forma mais segura para discos com defeito":
+    [".img, .dd, .raw, .iso, .vhdx, .E01, .aff4 — the safest way for failing disks", ".img, .dd, .raw, .iso, .vhdx, .E01, .aff4 — la forma más segura para discos con fallos"],
   "Continuar uma recuperação salva": ["Continue a saved recovery", "Continuar una recuperación guardada"],
   "Abra um arquivo .mrsession": ["Open a .mrsession file", "Abra un archivo .mrsession"],
   "Fazer também a varredura profunda (procura arquivos pelo conteúdo; mais demorada)":
     ["Also run the deep scan (finds files by their content; takes longer)", "Hacer también el análisis profundo (busca archivos por su contenido; tarda más)"],
+  "Modo pericial (registra cada ação, calcula hashes e gera o relatório de cadeia de custódia)":
+    ["Forensic mode (logs every action, computes hashes and produces the chain-of-custody report)", "Modo pericial (registra cada acción, calcula hashes y genera el informe de cadena de custodia)"],
+  "Relatório de custódia": ["Custody report", "Informe de custodia"],
+  "Gera, na pasta do caso, o relatório com a fonte, os hashes, os arquivos recuperados e todas as ações":
+    ["Creates, in the case folder, the report with the source, the hashes, the recovered files and every action", "Genera, en la carpeta del caso, el informe con la fuente, los hashes, los archivos recuperados y todas las acciones"],
+  "Caso {id}": ["Case {id}", "Caso {id}"],
+  "Cada ação fica num registro em que uma linha confirma a anterior por hash. Escolha uma pasta em OUTRO disco; usar a mesma pasta continua o caso.":
+    ["Every action goes into a log where each line confirms the previous one by hash. Choose a folder on ANOTHER disk; using the same folder continues the case.", "Cada acción queda en un registro en el que cada línea confirma la anterior por hash. Elija una carpeta en OTRO disco; usar la misma carpeta continúa el caso."],
+  "Número do caso": ["Case number", "Número del caso"],
+  "Responsável": ["Examiner", "Responsable"],
+  "Descrição da evidência": ["Evidence description", "Descripción de la evidencia"],
+  "Observações": ["Notes", "Observaciones"],
+  "Calcular o SHA-256 da fonte inteira antes (lê o disco todo; em disco com defeito, prefira copiar para imagem)":
+    ["Compute the SHA-256 of the whole source first (reads the entire disk; for a failing disk, prefer copying to an image)", "Calcular antes el SHA-256 de toda la fuente (lee el disco entero; en un disco con fallos, es mejor copiarlo a una imagen)"],
+  "Pasta do caso…": ["Case folder…", "Carpeta del caso…"],
+  "nenhuma pasta escolhida": ["no folder chosen", "ninguna carpeta elegida"],
+  "Isto documenta o uso do programa; não substitui um bloqueador de escrita nem os procedimentos periciais exigidos pela lei.":
+    ["This documents how the program was used; it does not replace a write blocker or the forensic procedures required by law.", "Esto documenta el uso del programa; no sustituye un bloqueador de escritura ni los procedimientos periciales exigidos por la ley."],
+  "Modo pericial": ["Forensic mode", "Modo pericial"],
+  "Abrir caso": ["Open case", "Abrir caso"],
+  "Informe o número do caso, o responsável e a pasta.": ["Enter the case number, the examiner and the folder.", "Indique el número del caso, el responsable y la carpeta."],
+  "Calculando o SHA-256 da fonte…": ["Computing the SHA-256 of the source…", "Calculando el SHA-256 de la fuente…"],
+  "“Parar” pula esta etapa e segue para a varredura.": ["“Stop” skips this step and goes on.", "“Detener” omite este paso y continúa."],
+  "SHA-256 da fonte: {h}": ["Source SHA-256: {h}", "SHA-256 de la fuente: {h}"],
+  "SHA-256 da imagem: {h}": ["Image SHA-256: {h}", "SHA-256 de la imagen: {h}"],
+  "O hash da fonte não foi calculado até o fim.": ["The source hash was not computed to the end.", "El hash de la fuente no se calculó hasta el final."],
+  "{n} ilegíveis, contados como zeros no hash.": ["{n} unreadable, counted as zeros in the hash.", "{n} ilegibles, contados como ceros en el hash."],
+  "Calculando SHA-256: {done} de {total}": ["Computing SHA-256: {done} of {total}", "Calculando SHA-256: {done} de {total}"],
+  "Anote o último hash do registro fora do computador; com ele, qualquer mudança posterior é percebida:":
+    ["Write down the last hash of the log outside this computer; with it, any later change is noticed:", "Anote el último hash del registro fuera del ordenador; con él se percibe cualquier cambio posterior:"],
+  "Relatório de custódia criado": ["Custody report created", "Informe de custodia creado"],
+  "Registro pericial": ["Forensic log", "Registro pericial"],
   "Procurando arquivos…": ["Searching for files…", "Buscando archivos…"],
   "Pausar": ["Pause", "Pausar"],
   "Parar": ["Stop", "Detener"],

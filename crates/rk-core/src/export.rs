@@ -200,6 +200,8 @@ pub struct ExportOptions {
     /// de um volume decifrado). Com a lista preenchida, o destino é conferido contra cada
     /// uma delas, e não contra a descrição do volume virtual.
     pub sources: Vec<SourceInfo>,
+    /// Calcula o SHA-256 de cada arquivo enquanto grava (modo pericial).
+    pub hash: bool,
 }
 
 pub(crate) fn give_to_owner(p: &Path, opts: &ExportOptions) -> Result<(), ExportError> {
@@ -254,6 +256,8 @@ pub(crate) fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, fs::File
 pub struct ExportReport {
     pub exported: Vec<(usize, PathBuf, u64)>,
     pub failed: Vec<(usize, String)>,
+    /// SHA-256 de cada item de `exported`, na mesma ordem (só com `ExportOptions::hash`).
+    pub sha256: Vec<String>,
 }
 
 /// Exporta as entradas `ids` (arquivos) recriando a árvore de pastas virtual.
@@ -320,12 +324,21 @@ pub fn export_with(
             }
         };
         let mut w = BufWriter::new(file);
-        let res = copy_content(src, entry, &mut w, u64::MAX).and_then(|n| {
+        let res = if opts.hash {
+            let mut h = crate::custody::HashWriter::new(&mut w);
+            copy_content(src, entry, &mut h, u64::MAX).map(|n| (n, Some(h.finish().1)))
+        } else {
+            copy_content(src, entry, &mut w, u64::MAX).map(|n| (n, None))
+        }
+        .and_then(|r| {
             w.flush().map_err(ContentError::Write)?;
-            Ok(n)
+            Ok(r)
         });
         match res {
-            Ok(n) => report.exported.push((id, path, n)),
+            Ok((n, sum)) => {
+                report.exported.push((id, path, n));
+                report.sha256.extend(sum);
+            }
             Err(e) => report.failed.push((id, e.to_string())),
         }
     }

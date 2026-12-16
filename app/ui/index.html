@@ -15,6 +15,7 @@
       <li data-step="3" data-i18n>3 · Escolher e salvar</li>
     </ol>
     <div class="top-actions">
+      <span id="case-tag" class="tag" hidden></span>
       <select id="lang" class="ghost" aria-label="Idioma" data-i18n-attr="aria-label,title" title="Idioma"></select>
       <button id="btn-save-session" class="ghost" hidden data-i18n>Salvar sessão…</button>
       <button id="btn-restart" class="ghost" hidden data-i18n>Nova recuperação</button>
@@ -36,7 +37,7 @@
     <section class="row">
       <div class="card action" id="card-image" tabindex="0" role="button">
         <div class="card-title" data-i18n>Arquivo de imagem de disco</div>
-        <div class="muted" data-i18n>.img, .dd, .raw, .iso, .vhdx, .E01 — a forma mais segura para discos com defeito</div>
+        <div class="muted" data-i18n>.img, .dd, .raw, .iso, .vhdx, .E01, .aff4 — a forma mais segura para discos com defeito</div>
       </div>
       <div class="card action" id="card-raid" tabindex="0" role="button">
         <div class="card-title" data-i18n>Vários discos (RAID ou LVM)</div>
@@ -52,6 +53,7 @@
       </div>
     </section>
     <label class="check"><input type="checkbox" id="opt-deep" checked> <span data-i18n>Fazer também a varredura profunda (procura arquivos pelo conteúdo; mais demorada)</span></label>
+    <label class="check"><input type="checkbox" id="opt-case"> <span data-i18n>Modo pericial (registra cada ação, calcula hashes e gera o relatório de cadeia de custódia)</span></label>
     <p id="step1-error" class="error" role="alert" hidden></p>
   </main>
 
@@ -106,6 +108,7 @@
       <span id="sel-summary">Nenhum arquivo selecionado</span>
       <button id="btn-advanced" class="ghost" data-i18n data-i18n-attr="title" title="Mapa do disco, bytes em hexadecimal com as estruturas marcadas e análise de volume num offset escolhido">Modo avançado</button>
       <button id="btn-report" class="ghost" data-i18n data-i18n-attr="title" title="Lista dos arquivos encontrados (com os filtros atuais) em HTML ou CSV">Relatório…</button>
+      <button id="btn-case" class="ghost" hidden data-i18n data-i18n-attr="title" title="Gera, na pasta do caso, o relatório com a fonte, os hashes, os arquivos recuperados e todas as ações">Relatório de custódia</button>
       <button id="btn-recover" class="primary" disabled data-i18n>Recuperar…</button>
     </footer>
   </main>

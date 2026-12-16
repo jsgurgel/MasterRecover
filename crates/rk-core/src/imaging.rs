@@ -202,7 +202,7 @@ pub struct ImageReport {
     pub resumed: bool,
 }
 
-fn open_new(p: &Path) -> io::Result<File> {
+pub(crate) fn open_new(p: &Path) -> io::Result<File> {
     let mut o = OpenOptions::new();
     o.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -215,7 +215,7 @@ fn open_new(p: &Path) -> io::Result<File> {
 
 /// Abre um arquivo existente da cópia anterior, sem seguir links, e confere pelo
 /// próprio handle que é um arquivo comum, com um único nome, do usuário dono.
-fn open_existing(p: &Path, opts: &ImageOptions) -> Result<File, ExportError> {
+pub(crate) fn open_existing(p: &Path, opts: &ImageOptions) -> Result<File, ExportError> {
     let mut o = OpenOptions::new();
     o.read(true).write(true);
     #[cfg(unix)]

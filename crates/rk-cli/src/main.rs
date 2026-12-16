@@ -16,6 +16,28 @@ use sha2::{Digest, Sha256};
 /// Limite do hexdump para não despejar gigabytes no terminal por engano.
 const HEXDUMP_MAX: u64 = 16 * 1024 * 1024;
 
+/// Modo pericial: registra cada ação numa pasta de caso.
+#[derive(clap::Args)]
+struct CaseArgs {
+    /// Modo pericial: pasta (existente, em OUTRO disco) do registro de ações encadeado por
+    /// hash, dos manifestos e do relatório de custódia. Usar de novo a mesma pasta continua
+    /// o caso.
+    #[arg(long, requires = "case_id", requires = "examiner")]
+    case: Option<PathBuf>,
+    /// Número do caso.
+    #[arg(long, requires = "case")]
+    case_id: Option<String>,
+    /// Responsável pelo exame.
+    #[arg(long, requires = "case")]
+    examiner: Option<String>,
+    /// Descrição da evidência.
+    #[arg(long, requires = "case")]
+    evidence: Option<String>,
+    /// Não calcula o SHA-256 da fonte inteira (disco com defeito: calcule da imagem).
+    #[arg(long, requires = "case")]
+    no_source_hash: bool,
+}
+
 #[derive(Parser)]
 #[command(name = "rk", version, about = "MasterRecover — ferramentas de leitura de disco (somente leitura)")]
 struct Cli {
@@ -178,6 +200,8 @@ enum Cmd {
         /// Pasta de destino (precisa existir e estar em outro disco).
         #[arg(short, long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        case: CaseArgs,
     },
     /// Copia o disco (ou imagem) para um arquivo .img em OUTRO disco, tolerando setores
     /// ruins, com mapa no formato do ddrescue (.map). Rodar de novo retoma a cópia.
@@ -189,6 +213,16 @@ enum Cmd {
         /// Nome dos arquivos (sem extensão).
         #[arg(short, long, default_value = "disco")]
         name: String,
+        #[command(flatten)]
+        case: CaseArgs,
+    },
+    /// Confere uma pasta de caso do modo pericial: a corrente de hashes do registro, os
+    /// manifestos e os relatórios.
+    CaseCheck {
+        dir: PathBuf,
+        /// Confere também o SHA-256 de cada arquivo recuperado.
+        #[arg(long)]
+        files: bool,
     },
     /// Recupera arquivos para uma pasta em OUTRO disco.
     Recover {
@@ -447,8 +481,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        Cmd::Deep { source, out } => deep(&oo, &source, out.as_deref(), key)?,
-        Cmd::Image { source, out, name } => {
+        Cmd::Deep { source, out, case } => deep(&oo, &source, out.as_deref(), key, &case)?,
+        Cmd::CaseCheck { dir, files } => {
+            let c = rk_engine::case::check(&dir, files)?;
+            println!("Registro íntegro: {} ações; último hash {}", c.records, c.last_hash);
+            if files {
+                println!("Arquivos recuperados conferidos: {}", c.files_ok);
+            }
+            for p in &c.problems {
+                println!("PROBLEMA: {p}");
+            }
+            if !c.problems.is_empty() {
+                return Err(format!("{} problema(s) na conferência", c.problems.len()).into());
+            }
+        }
+        Cmd::Image { source, out, name, case } if case.case.is_some() => image_case(&source, &out, &name, &case)?,
+        Cmd::Image { source, out, name, case: _ } => {
             let src = AnySource::open(&source)?;
             let info = src.info();
             let out = std::fs::canonicalize(&out)?;
@@ -477,7 +525,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let st = open_source(&oo, &source, key)?;
             let src = st.src;
             let info = src.info();
-            let opts = rk_core::export::ExportOptions { owner: None, sources: st.members };
+            let opts = rk_core::export::ExportOptions { sources: st.members, ..Default::default() };
             let (mut ok, mut fail) = (0usize, 0usize);
             for vol in volumes(&src, partition)? {
                 let (_, res) = rk_fs::scan(&vol.src);
@@ -555,22 +603,96 @@ fn hexdump(base: u64, data: &[u8]) -> String {
     out
 }
 
+/// Resposta do motor: o próprio valor, ou o erro dela.
+fn check(v: serde_json::Value) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if field(&v, "ok").as_bool() == Some(true) {
+        Ok(v)
+    } else {
+        Err(field(&v, "error").as_str().unwrap_or("erro").to_string().into())
+    }
+}
+
+/// Abre o caso (se pedido) e calcula o hash da fonte.
+fn case_open(engine: &rk_engine::Engine, a: &CaseArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(dir) = &a.case else { return Ok(()) };
+    let r = check(engine.handle(&serde_json::json!({
+        "cmd": "case_open", "dest": dir.to_string_lossy(), "case_id": a.case_id, "examiner": a.examiner, "evidence": a.evidence,
+    })))?;
+    eprintln!("registro pericial: {}", field(&r, "log").as_str().unwrap_or(""));
+    if !a.no_source_hash {
+        let last = std::sync::Mutex::new(serde_json::Value::Null);
+        rk_engine::case::run_hash(engine, &|ev| keep_last(&last, ev));
+        let ev = last.into_inner()?;
+        if let Some(e) = field(&ev, "error").as_str() {
+            return Err(e.to_string().into());
+        }
+        eprintln!("SHA-256 da fonte: {}", field(&ev, "sha256").as_str().unwrap_or(""));
+        if let Some(n) = field(&ev, "unreadable").as_u64().filter(|&n| n > 0) {
+            eprintln!("aviso: {} ilegíveis, contados como zeros no hash", human(n));
+        }
+    }
+    Ok(())
+}
+
+/// Guarda o último evento que não é de andamento.
+fn keep_last(slot: &std::sync::Mutex<serde_json::Value>, ev: serde_json::Value) {
+    if field(&ev, "event").as_str().is_some_and(|e| !e.ends_with("progress")) {
+        if let Ok(mut l) = slot.lock() {
+            *l = ev;
+        }
+    }
+}
+
+/// Relatório de custódia no fim (sem caso aberto, nada).
+fn case_close(engine: &rk_engine::Engine, a: &CaseArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if a.case.is_some() {
+        let r = check(engine.handle(&serde_json::json!({ "cmd": "case_report" })))?;
+        println!(
+            "Relatório de custódia: {}\nÚltimo hash do registro (anote): {}",
+            field(&r, "path").as_str().unwrap_or(""),
+            field(&r, "last_hash").as_str().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+/// `rk image --case`: a mesma cópia, com registro e hash da imagem.
+fn image_case(source: &std::path::Path, out: &std::path::Path, name: &str, a: &CaseArgs) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let engine = rk_engine::Engine::new(None);
+    // A mídia como está: sem montar LVM nem decifrar.
+    check(engine.handle(&json!({ "cmd": "open", "path": source.to_string_lossy(), "lv": "" })))?;
+    case_open(&engine, a)?;
+    let last = std::sync::Mutex::new(serde_json::Value::Null);
+    rk_engine::run_image(&engine, &json!({ "dest": out.to_string_lossy(), "name": name }), &|ev| keep_last(&last, ev));
+    let ev = last.into_inner()?;
+    for k in ["error", "case_error"] {
+        if let Some(e) = field(&ev, k).as_str() {
+            return Err(e.to_string().into());
+        }
+    }
+    println!(
+        "Imagem: {}\nMapa:   {}\nCopiados {} de {}; ilegíveis {}\nSHA-256 da imagem: {}",
+        field(&ev, "image").as_str().unwrap_or(""),
+        field(&ev, "map").as_str().unwrap_or(""),
+        human(field(&ev, "finished").as_u64().unwrap_or(0)),
+        human(field(&ev, "total").as_u64().unwrap_or(0)),
+        human(field(&ev, "bad").as_u64().unwrap_or(0)),
+        field(&ev, "sha256").as_str().unwrap_or("-")
+    );
+    case_close(&engine, a)
+}
+
 /// `rk deep`: usa o mesmo motor do app.
 fn deep(
     oo: &OpenOpts,
     source: &std::path::Path,
     out: Option<&std::path::Path>,
     key: Option<&[u8]>,
+    case: &CaseArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
     let engine = rk_engine::Engine::new(None);
-    let check = |v: Value| -> Result<Value, Box<dyn std::error::Error>> {
-        if v.get("ok").and_then(Value::as_bool) == Some(true) {
-            Ok(v)
-        } else {
-            Err(v.get("error").and_then(Value::as_str).unwrap_or("erro").to_string().into())
-        }
-    };
     let mut paths = vec![json!(source.to_string_lossy())];
     paths.extend(oo.members.iter().map(|m| if m.as_os_str() == "missing" { Value::Null } else { json!(m.to_string_lossy()) }));
     let mut m = serde_json::Map::new();
@@ -609,8 +731,11 @@ fn deep(
             field(e, "kind").as_str().unwrap_or("")
         );
     }
+    case_open(&engine, case)?;
     let last = std::sync::Mutex::new(0u64);
+    let failure = std::sync::Mutex::new(Value::Null);
     rk_engine::run_scan(&engine, true, &|ev: Value| {
+        keep_last(&failure, ev.clone());
         if let (Some(d), Some(t)) = (ev.get("done").and_then(Value::as_u64), ev.get("total").and_then(Value::as_u64)) {
             let pct = if t == 0 { 100 } else { d.saturating_mul(100) / t };
             if let Ok(mut l) = last.lock() {
@@ -622,6 +747,12 @@ fn deep(
         }
     });
     eprintln!();
+    let ev = failure.into_inner()?;
+    for k in ["error", "case_error"] {
+        if let Some(e) = field(&ev, k).as_str() {
+            return Err(e.to_string().into());
+        }
+    }
     let status = check(engine.handle(&json!({ "cmd": "status" })))?;
     for v in status.get("volumes").and_then(Value::as_array).into_iter().flatten() {
         println!("== {} — {} ==", field(v, "label").as_str().unwrap_or(""), field(v, "fs").as_str().unwrap_or(""));
@@ -669,8 +800,11 @@ fn deep(
         for f in r.get("failed").and_then(Value::as_array).into_iter().flatten() {
             println!("falha {}: {}", field(f, "path").as_str().unwrap_or(""), field(f, "error").as_str().unwrap_or(""));
         }
+        if let Some(e) = field(&r, "case_error").as_str() {
+            return Err(e.to_string().into());
+        }
     }
-    Ok(())
+    case_close(&engine, case)
 }
 
 /// Campo de um objeto JSON (Null se ausente).

@@ -56,27 +56,28 @@ fn out_dir() -> PathBuf {
 }
 
 /// Copia os segmentos de um contêiner para uma pasta temporária e, a cada iteração,
-/// corrompe bytes do primeiro segmento no lugar (e desfaz depois), abre e lê.
+/// corrompe bytes do primeiro segmento no lugar (e desfaz depois), abre e lê. `hot` é o
+/// tamanho do começo mais visado; 0 = os últimos 64 KiB.
 fn fuzz_container(first: &str, extra: &[&str], hot: u64, rng: &mut Rng) -> usize {
     let dir = out_dir();
     if !dir.join(first).exists() {
         eprintln!("ausente: {first}");
         return 0;
     }
-    let tmp = std::env::temp_dir().join(format!("rk-fuzz2-{}-{first}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rk-fuzz2-{}-{}", std::process::id(), first.replace('/', "-")));
     std::fs::create_dir_all(&tmp).unwrap();
     for name in std::iter::once(&first).chain(extra) {
-        std::fs::copy(dir.join(name), tmp.join(name)).unwrap();
+        std::fs::copy(dir.join(name), tmp.join(name.rsplit('/').next().unwrap())).unwrap();
     }
-    let path = tmp.join(first);
+    let path = tmp.join(first.rsplit('/').next().unwrap());
     let original = std::fs::read(&path).unwrap();
     let len = original.len() as u64;
-    let hot = hot.min(len);
+    let (base, hot) = if hot == 0 { (len.saturating_sub(64 << 10), len.min(64 << 10)) } else { (0, hot.min(len)) };
     let mut ran = 0;
     let mut slowest = Duration::ZERO;
     for it in 0..iters() {
         let n = 1 + (rng.next() % 32) as usize;
-        let offs: Vec<u64> = (0..n).map(|_| if it % 3 == 0 { rng.next() % len } else { rng.next() % hot }).collect();
+        let offs: Vec<u64> = (0..n).map(|_| if it % 3 == 0 { rng.next() % len } else { base + rng.next() % hot }).collect();
         {
             let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             for &o in &offs {
@@ -120,6 +121,11 @@ fn containers_never_panic_or_hang() {
         ran += fuzz_container("cont_fixed.vhdx", &[], 1 << 20, &mut rng);
         ran += fuzz_container("cont_z.E01", &[], 1 << 20, &mut rng);
         ran += fuzz_container("cont_raw.E01", &["cont_raw.E02", "cont_raw.E03", "cont_raw.E04"], 64 << 10, &mut rng);
+        // No AFF4 o índice do ZIP e o mapa ficam no fim.
+        for n in ["Base-Linear.aff4", "Base-Allocated.aff4", "Base-ExabyteSparse.aff4"] {
+            ran += fuzz_container(&format!("aff4/{n}"), &[], 0, &mut rng);
+        }
+        ran += fuzz_container("aff4/Base-Linear_1.aff4", &["aff4/Base-Linear_2.aff4"], 0, &mut rng);
     });
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "houve pânico");
     eprintln!("contêineres: {ran} execuções sem pânico");

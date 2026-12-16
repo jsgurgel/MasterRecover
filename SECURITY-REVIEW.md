@@ -662,3 +662,47 @@ controle são descartados. Partes cifradas são ignoradas.
 O gerador conferiu que cada tabela é completa e sem códigos ambíguos (soma de Kraft igual a 1).
 
 **Dependência nova:** nenhuma no projeto; `flate2` já era usada por outra dependência.
+
+## AFF4 (2026-12-15)
+
+**O que entra:** um ZIP/ZIP64 com metadados em Turtle, índices e mapas, tudo não confiável.
+O leitor é próprio (`rk-block/src/aff4.rs`), assim como os decodificadores de snappy e LZ4;
+nenhuma dependência nova.
+
+**Arquivos vizinhos:** numa imagem dividida, só são abertos arquivos `.aff4` da mesma pasta
+(até 256). Nomes vindos dos metadados nunca viram caminho no disco.
+
+**Limites:** 4 milhões de itens no ZIP, índice de 512 MiB, metadados de 16 MiB, mapa de 1 GiB,
+bloco de 16 MiB; um bloco comprimido não pode passar do dobro do tamanho do bloco.
+
+**Verificação:** os fluxos das imagens de referência do padrão conferem com o SHA-1 gravado
+nos metadados; a imagem dividida em dois arquivos é igual à inteira. Fuzzing
+(`fuzz_phase2.rs`): 3 000 mutações em cada uma de 4 imagens, sem pânico nem travamento.
+
+## Modo pericial (2026-12-15)
+
+**Escrita:** só na pasta do caso, que passa pelas mesmas verificações da exportação: nunca
+num disco de origem, e só em pasta do próprio usuário quando o helper está elevado. Todo
+arquivo é criado com `create_new`, sem seguir links. O registro existente é reaberto sem
+seguir links e conferido pelo próprio handle (arquivo comum, um único nome, mesmo dono).
+
+**Outra fonte encerra o caso:** a pasta pode estar no disco recém-aberto, então o registro
+só volta a ser gravado depois de nova verificação do destino.
+
+**Registro adulterado:** um registro cuja corrente não confere não é retomado. Se outro
+programa mudar o tamanho do arquivo com o caso aberto, a próxima ação é recusada. O teste troca cada byte
+do registro, um por um, e todos os casos são percebidos. Uma mudança que mantém o tamanho
+é percebida no relatório e em `rk case-check`.
+
+**Nomes citados pelo registro:** manifestos e relatórios são abertos só por nome simples,
+dentro da pasta do caso. `rk case-check --files` lê os caminhos dos arquivos recuperados
+como estão no manifesto, sem privilégios e só para calcular o hash.
+
+**Relatório:** todo texto é escapado e a página proíbe scripts (CSP).
+
+**O que não garante:** a corrente não tem assinatura nem carimbo de tempo externo. Quem
+controla o computador pode refazer o registro inteiro, a não ser que o último hash tenha
+sido anotado fora dele. O relatório e o README dizem isso.
+
+**IPC:** `hash`, `case_open` e `case_report` entraram na lista fechada; os dois últimos
+estão no fuzzing de pedidos.

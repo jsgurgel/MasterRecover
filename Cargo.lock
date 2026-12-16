@@ -2918,6 +2918,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "miniz_oxide 0.8.9",
+ "sha1",
  "windows-sys 0.59.0",
 ]
 
@@ -2958,6 +2959,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

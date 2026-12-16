@@ -44,7 +44,7 @@ h2 { font-size: 15px; margin: 22px 0 10px; }
 .card.action { cursor: pointer; margin: 6px 12px 6px 0; min-width: 280px; }
 .card.action:hover { border-color: var(--brand); }
 .card-title { font-weight: 600; margin-bottom: 4px; }
-.tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--brand); margin-right: 4px; }
+.tag { display: inline-block; white-space: nowrap; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--brand); margin-right: 4px; }
 .tag.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .check { display: flex; align-items: center; gap: 8px; margin: 14px 0; }
 
@@ -123,3 +123,9 @@ input.mono, .hex { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono
 .marks button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .marks button:hover, .marks button:focus-visible { background: var(--accent); }
 .marks .mono { color: var(--muted); font-size: 12px; }
+
+.field { display: block; font-weight: 600; } .field input, .field textarea { font: inherit; font-weight: 400; }
+.field textarea { min-height: 56px; resize: vertical; }
+textarea.password { width: 100%; box-sizing: border-box; padding: 8px 10px; margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; }
+.hash { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+#case-tag { align-self: center; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }

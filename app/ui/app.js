@@ -149,11 +149,123 @@ async function openReq(base, needElevation) {
     }
     r = await unlockIfEncrypted(r, S.openBase);
     S.deep = $("opt-deep").checked;
+    const hash = await openCase();
     showScanScreen(r);
+    if (hash) await hashSource();
     await call({ cmd: "scan", deep: S.deep });
   } catch (e) {
+    goStep(1);
     step1Error(e.message);
   }
+}
+
+// ------------------------------------------------------------------ modo pericial
+
+/** Com o modo pericial marcado, abre o caso para a fonte aberta. Devolve se é para calcular
+ *  o hash da fonte. Um caso já informado continua (ex.: disco copiado e depois a imagem). */
+async function openCase() {
+  showCase(null);
+  if (!$("opt-case").checked) return false;
+  let error = "";
+  for (;;) {
+    const again = S.caseReq;
+    const req = again || await caseBox(error);
+    if (!req) throw new Error(t("Abertura cancelada."));
+    try {
+      const r = await call({ cmd: "case_open", ...req });
+      S.caseReq = req;
+      showCase(r.id);
+      return !again && req.hash;
+    } catch (e) {
+      S.caseReq = null;
+      error = e.message;
+    }
+  }
+}
+
+function showCase(id) {
+  $("case-tag").hidden = $("btn-case").hidden = !id;
+  if (id) $("case-tag").textContent = t("Caso {id}", { id });
+}
+
+/** Pede os dados do caso e a pasta; devolve o pedido ou null. */
+async function caseBox(error) {
+  const box = el("div");
+  box.append(el("p", null, t("Cada ação fica num registro em que uma linha confirma a anterior por hash. Escolha uma pasta em OUTRO disco; usar a mesma pasta continua o caso.")));
+  const last = S.caseLast || {};
+  const field = (label, key, tag) => {
+    const l = el("label", "field", t(label));
+    const i = el(tag || "input", "password");
+    i.value = last[key] || ""; i.spellcheck = false;
+    l.append(i); box.append(l);
+    return i;
+  };
+  const f = {
+    case_id: field("Número do caso", "case_id"), examiner: field("Responsável", "examiner"),
+    evidence: field("Descrição da evidência", "evidence"), notes: field("Observações", "notes", "textarea"),
+  };
+  const h = el("label", "check"), hash = el("input");
+  hash.type = "checkbox"; hash.checked = last.hash !== false;
+  h.append(hash, el("span", null, t("Calcular o SHA-256 da fonte inteira antes (lê o disco todo; em disco com defeito, prefira copiar para imagem)")));
+  const dirRow = el("div", "row gap wrap"), pick = el("button", "ghost", t("Pasta do caso…")), dirText = el("span", "muted", last.dest || t("nenhuma pasta escolhida"));
+  let dest = last.dest || "";
+  pick.onclick = async () => { const p = await invoke("pick_folder"); if (p) { dest = p; dirText.textContent = p; } };
+  dirRow.append(pick, dirText);
+  const err = el("p", "error", error); err.setAttribute("role", "alert"); err.hidden = !error;
+  const cancel = el("button", "ghost", t("Cancelar")), row = el("div", "row gap");
+  row.append(cancel);
+  box.append(h, dirRow, el("p", "muted", t("Isto documenta o uso do programa; não substitui um bloqueador de escrita nem os procedimentos periciais exigidos pela lei.")), err, row);
+  return new Promise((res) => {
+    cancel.onclick = () => { $("modal").hidden = true; res(null); };
+    modal(t("Modo pericial"), box);
+    $("modal-ok").textContent = t("Abrir caso");
+    $("modal-ok").onclick = () => {
+      const req = { dest, hash: hash.checked };
+      for (const k in f) req[k] = f[k].value.trim();
+      S.caseLast = req;
+      if (!req.case_id || !req.examiner || !dest) {
+        err.textContent = t("Informe o número do caso, o responsável e a pasta."); err.hidden = false;
+        return;
+      }
+      $("modal").hidden = true;
+      res(req);
+    };
+    f.case_id.focus();
+  }).finally(() => { $("modal-ok").textContent = t("OK"); });
+}
+
+/** SHA-256 da fonte inteira; "Parar" pula esta etapa. */
+async function hashSource() {
+  $("scan-title").textContent = t("Calculando o SHA-256 da fonte…");
+  $("scan-phase").textContent = t("“Parar” pula esta etapa e segue para a varredura.");
+  const end = new Promise((res) => { S.hashWait = res; });
+  await call({ cmd: "hash" });
+  const r = await end;
+  if (r.event !== "hash_done") throw new Error(r.error || t("erro desconhecido"));
+  const w = $("source-warnings");
+  if (r.sha256) w.append(el("p", "muted hash", t("SHA-256 da fonte: {h}", { h: r.sha256 })));
+  else w.append(el("div", "warn-box", t("O hash da fonte não foi calculado até o fim.")));
+  if (r.unreadable) w.append(el("div", "warn-box", t("{n} ilegíveis, contados como zeros no hash.", { n: human(r.unreadable) })));
+  $("scan-title").textContent = t("Procurando arquivos…");
+  $("scan-phase").textContent = "";
+  $("bar").style.width = "0%";
+}
+
+async function custodyReport() {
+  try {
+    const r = await call({ cmd: "case_report" });
+    const box = el("div");
+    box.append(el("p", null, t("Salvo em: {p}", { p: r.path })));
+    box.append(el("p", null, t("Anote o último hash do registro fora do computador; com ele, qualquer mudança posterior é percebida:")), el("p", "hash", r.last_hash));
+    await modal(t("Relatório de custódia criado"), box);
+  } catch (e) {
+    await modal(t("Não foi possível criar o relatório"), e.message);
+  }
+}
+
+/** Aviso de que uma ação terminou, mas não foi registrada. */
+function caseError(msg) {
+  if (msg) modal(t("Registro pericial"), msg);
 }
 
 /** Abre; com LVM de vários volumes lógicos, pergunta qual. Guarda o pedido em S.openBase. */
@@ -459,9 +571,11 @@ async function imageDisk(d, needElevation) {
     if (!ok) return;
     const dest = await invoke("pick_folder");
     if (!dest) return;
+    const hash = await openCase();
     const name = (d.model || t("disco")).replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 60) || t("disco");
     showScanScreen(r);
     S.imaging = true;
+    if (hash) await hashSource();
     $("scan-title").textContent = t("Copiando o disco para uma imagem…");
     $("btn-results").hidden = true;
     clearInterval(S.statusTimer);
@@ -469,6 +583,7 @@ async function imageDisk(d, needElevation) {
     await call({ cmd: "image", dest, name });
   } catch (e) {
     S.imaging = false;
+    goStep(1);
     step1Error(e.message);
   }
 }
@@ -553,6 +668,15 @@ function onEvent(ev) {
         (p.bad ? " · " + t("ilegíveis {n}", { n: human(p.bad) }) : "");
       break;
     }
+    case "hash_progress":
+      if (p.total) {
+        $("bar").style.width = ((p.done / p.total) * 100).toFixed(1) + "%";
+        $("scan-phase").textContent = t("Calculando SHA-256: {done} de {total}", { done: human(p.done), total: human(p.total) });
+      }
+      break;
+    case "hash_done": case "hash_error":
+      if (S.hashWait) { S.hashWait(p); S.hashWait = null; }
+      break;
     case "image_done": {
       S.imaging = false;
       $("btn-pause").disabled = true; $("btn-stop").disabled = true;
@@ -564,6 +688,8 @@ function onEvent(ev) {
         (p.bad ? " " + t("{n} ilegíveis (ficaram zerados na imagem).", { n: human(p.bad) }) : "")));
       box.append(el("p", null, t("Imagem: {p}", { p: p.image })));
       box.append(el("p", "muted", t("Mapa: {p}", { p: p.map }) + (p.stopped ? " — " + t("escolha a mesma pasta para continuar a cópia.") : "")));
+      if (p.sha256) box.append(el("p", "muted hash", t("SHA-256 da imagem: {h}", { h: p.sha256 })));
+      if (p.case_error) box.append(el("p", "error", p.case_error));
       if (!p.stopped) box.append(el("p", null, t("Agora a recuperação será feita a partir da imagem, sem mexer mais no disco.")));
       modal(title, box).then(() => {
         if (!p.stopped) openSource(p.image, false);
@@ -596,6 +722,7 @@ function onEvent(ev) {
       $("btn-results").disabled = false;
       refreshCounts();
       if (!$("step3").hidden) refreshResults();
+      caseError(p.case_error);
       break;
     case "scan_error":
       S.scanning = false;
@@ -603,6 +730,8 @@ function onEvent(ev) {
       break;
     case "helper_exit":
       S.helper = false; S.elevated = false;
+      showCase(null);
+      if (S.hashWait) { S.hashWait({ event: "hash_error" }); S.hashWait = null; }
       if (S.scanning || S.imaging) modal(t("O processo de leitura foi encerrado"), t("Abra o disco novamente. Se salvou a sessão, você pode continuar dela."));
       S.scanning = false; S.imaging = false;
       break;
@@ -857,6 +986,7 @@ async function recover() {
       for (const f of r.failed.slice(0, 50)) ul.append(el("li", null, `${f.path}: ${f.error}`));
       box.append(ul);
     }
+    if (r.case_error) box.append(el("p", "error", r.case_error));
     await modal(t("Recuperação concluída"), box);
   } catch (e) {
     await modal(t("Não foi possível recuperar"), e.message);
@@ -917,6 +1047,12 @@ async function loadSession() {
       } else throw e;
     }
     S.deep = !!st.carve;
+    const hash = await openCase();
+    if (hash) {
+      showScanScreen({ source: { path: "", size: st.carve ? st.carve.len : null }, volumes: st.volumes, warnings: [] });
+      await hashSource();
+      S.scanning = false;
+    }
     await showResults();
     if (st.carve && !st.carve.done) {
       const go = await confirmBox(t("A varredura profunda desta sessão não terminou. Continuar de onde parou?"));
@@ -1136,6 +1272,7 @@ function bind() {
   $("btn-save-session").onclick = saveSession;
   $("btn-recover").onclick = recover;
   $("btn-report").onclick = report;
+  $("btn-case").onclick = custodyReport;
   $("btn-advanced").onclick = openAdvanced;
   $("adv-back").onclick = showResults;
   $("adv-map").onclick = mapClick;

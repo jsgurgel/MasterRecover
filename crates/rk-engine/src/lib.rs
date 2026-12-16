@@ -14,10 +14,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub mod advanced;
+pub mod case;
 pub mod stack;
 
 use base64::Engine as _;
 use rk_block::{BlockSource, Owner, SourceInfo};
+use rk_core::custody::Exported;
 use rk_core::export::{export_with, ExportOptions};
 use rk_core::{Entry, Origin, ScanResult, SubSource};
 use serde::{Deserialize, Serialize};
@@ -243,6 +245,8 @@ impl Gid {
 pub struct Engine {
     pub state: Mutex<State>,
     pub control: AtomicU8,
+    /// Modo pericial: registro de ações do caso aberto.
+    pub case: Mutex<Option<case::Case>>,
     /// Usuário dono dos arquivos exportados quando rodamos elevados em nome de alguém.
     pub owner: Option<Owner>,
 }
@@ -285,7 +289,7 @@ impl Filter {
 
 impl Engine {
     pub fn new(owner: Option<Owner>) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State::default()), control: AtomicU8::new(RUN), owner })
+        Arc::new(Self { state: Mutex::new(State::default()), control: AtomicU8::new(RUN), case: Mutex::new(None), owner })
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
@@ -365,12 +369,14 @@ impl Engine {
             "children" => self.children(req),
             "query" => self.query(req),
             "preview" => self.preview(req),
-            "export" => self.export(req),
-            "report" => self.report(req),
+            "export" => self.export_logged(req),
+            "report" => self.logged("list_report", self.report(req), &["path", "rows"]),
+            "case_open" => self.case_open(req),
+            "case_report" => self.case_report(),
             "hex" => self.hex(req),
             "sector_map" => self.sector_map(req),
-            "scan_at" => self.scan_at(req),
-            "save_session" => self.save_session(req),
+            "scan_at" => self.logged("volume_scan", self.scan_at(req), &["offset", "fs", "files"]),
+            "save_session" => self.logged("session_save", self.save_session(req), &["path"]),
             "load_session" => self.load_session(req),
             "pause" => {
                 self.control.store(PAUSE, Ordering::SeqCst);
@@ -480,6 +486,8 @@ impl Engine {
             })),
             "volumes": session.volumes.iter().map(|v| json!({ "label": v.label, "size": v.len })).collect::<Vec<_>>(),
         });
+        // O caso vale para a fonte com que foi aberto: a pasta dele pode estar no disco novo.
+        *self.lock_case() = None;
         st.opened = Some(Opened { path: PathBuf::from(&session.source_path), src, info, members: o.members });
         st.session = Some(session);
         resp
@@ -561,7 +569,7 @@ impl Engine {
             rebuilt: false,
             lost: false,
         });
-        json!({ "ok": true, "fs": kind.label(), "files": files, "volume": s.volumes.len() - 1 })
+        json!({ "ok": true, "offset": start, "fs": kind.label(), "files": files, "volume": s.volumes.len() - 1 })
     }
 
     fn status(&self) -> Value {
@@ -590,7 +598,7 @@ impl Engine {
             c.result.entries.iter().for_each(&mut add);
         }
         json!({
-            "ok": true, "open": true, "scanning": st.scanning, "total": total, "deleted": deleted,
+            "ok": true, "open": true, "case": self.case_summary(), "scanning": st.scanning, "total": total, "deleted": deleted,
             "categories": counts,
             "volumes": s.volumes.iter().map(|v| json!({ "label": v.label, "fs": v.fs, "scanned": v.result.is_some(),
                 "rebuilt": v.rebuilt, "lost": v.lost,
@@ -726,7 +734,7 @@ impl Engine {
         }
     }
 
-    fn export(&self, req: &Value) -> Value {
+    fn export(&self, req: &Value, manifest: &mut Option<Vec<Exported>>) -> Value {
         let st = self.lock();
         let Some(dest) = s_str(req, "dest") else { return err("destino ausente") };
         let dest = match std::fs::canonicalize(dest) {
@@ -747,13 +755,26 @@ impl Engine {
             };
             groups.entry(key).or_insert((id, Vec::new())).1.push(i);
         }
-        let opts = ExportOptions { owner: self.owner.clone(), sources: o.members.clone() };
+        let opts = ExportOptions { owner: self.owner.clone(), sources: o.members.clone(), hash: manifest.is_some() };
         let (mut ok, mut failed) = (0usize, Vec::new());
         let mut bytes = 0u64;
         for (_, (g, list)) in groups {
             let Some((src, res, _)) = self.resolve(&st, g) else { continue };
             match export_with(src.as_ref(), &o.info, res, &list, &dest, &opts) {
                 Ok(rep) => {
+                    if let Some(m) = manifest {
+                        m.extend(rep.exported.iter().zip(&rep.sha256).filter_map(|((i, p, n), sum)| {
+                            let e = res.entries.get(*i)?;
+                            Some(Exported {
+                                sha256: sum.clone(),
+                                size: *n,
+                                file: display_path(p),
+                                evidence: res.path_of(*i).join("/"),
+                                origin: e.origin.label().into(),
+                                mtime: e.mtime,
+                            })
+                        }));
+                    }
                     ok += rep.exported.len();
                     bytes += rep.exported.iter().map(|(_, _, n)| *n).sum::<u64>();
                     failed.extend(rep.failed.into_iter().map(|(i, e)| json!({ "path": res.path_of(i).join("/"), "error": e })));
@@ -834,7 +855,7 @@ impl Engine {
             rk_core::report::utc(now).replace([' ', ':'], "-"),
             if csv { "csv" } else { "html" }
         );
-        match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone(), sources: Vec::new() }) {
+        match rk_core::report::write(&dest, &name, &content, &ExportOptions { owner: self.owner.clone(), ..Default::default() }) {
             Ok(p) => json!({ "ok": true, "path": display_path(&p), "rows": rows.len() }),
             Err(e) => err(e.to_string()),
         }
@@ -971,6 +992,10 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
             return;
         };
         let x = (Arc::clone(&o.src), s.volumes.len());
+        if let Err(e) = engine.log("scan_start", &json!({ "deep": deep })) {
+            emit(json!({ "event": "scan_error", "error": e }));
+            return;
+        }
         st.scanning = true;
         x
     };
@@ -1086,10 +1111,12 @@ pub fn run_scan(engine: &Engine, deep: bool, emit: &dyn Fn(Value)) {
             rebuild_formatted(engine, &src);
         }
     }
-    engine.lock().scanning = false;
     let stopped = engine.control.load(Ordering::SeqCst) == STOP;
+    let st = engine.status();
+    let logged = engine.log("scan_end", &json!({ "complete": !stopped, "files": st.get("total"), "lost": st.get("deleted") }));
+    engine.lock().scanning = false;
     engine.control.store(RUN, Ordering::SeqCst);
-    emit(json!({ "event": "scan_done", "stopped": stopped }));
+    emit(json!({ "event": "scan_done", "stopped": stopped, "case_error": logged.err() }));
 }
 
 /// Volumes fora da tabela de partições (tabela apagada ou corrompida): cada início
@@ -1145,6 +1172,9 @@ pub fn run_image(engine: &Engine, req: &Value, emit: &dyn Fn(Value)) {
         let mut st = engine.lock();
         let Some(o) = st.opened.as_ref() else { return fail("nenhuma fonte aberta".into()) };
         let x = (Arc::clone(&o.src), o.info.clone());
+        if let Err(e) = engine.log("image_start", &json!({ "dest": display_path(&dest), "file": name })) {
+            return fail(e);
+        }
         st.scanning = true;
         x
     };
@@ -1169,11 +1199,16 @@ pub fn run_image(engine: &Engine, req: &Value, emit: &dyn Fn(Value)) {
         }
         true
     });
+    let logged = match &r {
+        Ok(rep) => engine.log_image(rep, emit),
+        Err(e) => engine.log("image_end", &json!({ "complete": false, "error": e.to_string() })).map(|()| None),
+    };
     engine.lock().scanning = false;
     engine.control.store(RUN, Ordering::SeqCst);
     match r {
         Ok(rep) => emit(json!({ "event": "image_done", "image": display_path(&rep.image), "map": display_path(&rep.map),
-            "total": rep.total, "finished": rep.finished, "bad": rep.bad, "stopped": rep.stopped, "resumed": rep.resumed })),
+            "total": rep.total, "finished": rep.finished, "bad": rep.bad, "stopped": rep.stopped, "resumed": rep.resumed,
+            "sha256": logged.as_ref().ok().cloned().flatten(), "case_error": logged.err() })),
         Err(e) => fail(e.to_string()),
     }
 }

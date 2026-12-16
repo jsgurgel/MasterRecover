@@ -88,6 +88,8 @@ fn hostile_requests_never_panic() {
         "preview",
         "export",
         "report",
+        "case_open",
+        "case_report",
         "hex",
         "sector_map",
         "scan_at",
@@ -124,6 +126,9 @@ fn hostile_requests_never_panic() {
         "paths",
         "raid",
         "lv",
+        "case_id",
+        "examiner",
+        "notes",
     ];
     let mut rng = Rng(0xC0FFEE);
     let engine = Engine::new(None);

@@ -17,6 +17,7 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 rk-block = { path = "../rk-block" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

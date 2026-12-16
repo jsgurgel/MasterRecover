@@ -132,9 +132,13 @@ inteiro) e 14 inteiros: 42/42 e 14/14 com hash idêntico, nenhum extra. JPEG pro
 
 Além de discos e imagens cruas (.img, .dd, .raw, .iso), o app abre **VHDX** (Hyper-V e
 Backup do Windows; dinâmico e fixo) e **E01** (EnCase/libewf, com ou sem compressão, em
-vários segmentos .E01, .E02…). O formato é reconhecido pelo conteúdo do arquivo, não pela
+vários segmentos .E01, .E02…) e **AFF4** (padrão 1.0: snappy, LZ4, deflate; imagens
+esparsas e divididas em vários arquivos na mesma pasta). O formato é reconhecido pelo conteúdo do arquivo, não pela
 extensão. VHDX diferencial e Ex01 (EWF2) são recusados com uma mensagem clara. O teste
-compara, byte a byte, o disco virtual com a imagem crua de origem.
+compara, byte a byte, o disco virtual com a imagem crua de origem; no AFF4, com as imagens
+de referência do padrão (`testdata/get_aff4.sh`), cada fluxo confere com o SHA-1 gravado
+nos metadados. Áreas que o AFF4 registra como ilegíveis aparecem com a marca do padrão
+("UNREADABLEDATA"). AFF4 lógico (só arquivos) e AFF4 cifrado não são abertos.
 
 ## Relatório
 
@@ -332,6 +336,36 @@ Os vídeos de teste foram gerados com o `ffmpeg`; **falta medir com gravações 
 de câmeras e celulares reais**. Ficam de fora: trilhas de metadados (GPS, telemetria),
 a segunda trilha de áudio, som em AC-3, arquivos do Office 97-2003
 (DOC, XLS, PPT) e PDF cortado em que a lista de páginas estava no trecho perdido.
+
+## Modo pericial
+
+Marque "Modo pericial" no passo 1 (ou use `--case` em `rk deep` e `rk image`). O app pede o
+número do caso, o responsável e uma pasta em outro disco, e grava nela:
+
+- **`registro-pericial.jsonl`**: uma linha por ação (fonte aberta, hash, varredura,
+  recuperação, cópia, relatório), registrada antes de começar e de novo ao terminar. Cada
+  linha traz o SHA-256 dela mesma e o da anterior; mudar, tirar ou reordenar uma linha
+  quebra a corrente. Se o registro não puder ser gravado, a ação não começa.
+- **`exportacao*.jsonl`**: SHA-256, tamanho, caminho na fonte e destino de cada arquivo
+  recuperado.
+- **`cadeia-de-custodia*.html`**: relatório para imprimir, com a fonte (modelo, número de
+  série, hash), os arquivos, todas as ações e o último hash do registro.
+
+```bash
+rk image /dev/sdb --out /mnt/hd --case /mnt/hd/caso --case-id 2026/15 --examiner "Fulano"
+rk deep /mnt/hd/disco.img --out /mnt/hd/saida --case /mnt/hd/caso --case-id 2026/15 --examiner "Fulano"
+rk case-check /mnt/hd/caso --files     # confere registro, manifestos e cada arquivo
+```
+
+Usar a mesma pasta continua o caso. Depois de copiar um disco, o app abre a imagem no
+mesmo caso e compara o hash da cópia com o da fonte. Setor ilegível conta como zeros e é
+informado. O `hash` de cada linha é o SHA-256 dos bytes antes de `,"hash":"`, então dá para
+conferir com qualquer ferramenta.
+
+**Limites:** a corrente acusa uma mudança, mas quem controla o computador pode refazer o
+registro inteiro; por isso, anote o último hash fora dele. As datas vêm do relógio do
+computador. Nada disto substitui um bloqueador de escrita, nem procedimentos periciais
+validados.
 
 ## Modo avançado
 

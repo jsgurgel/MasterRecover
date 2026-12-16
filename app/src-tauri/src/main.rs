@@ -37,6 +37,9 @@ const ALLOWED: &[&str] = &[
     "preview",
     "export",
     "report",
+    "hash",
+    "case_open",
+    "case_report",
     "hex",
     "sector_map",
     "scan_at",
@@ -260,7 +263,7 @@ async fn helper_call(state: State<'_, HelperState>, mut req: Value) -> Result<Va
         inner.pending.insert(id, tx);
         id
     };
-    let timeout = if cmd == "export" || cmd == "load_session" || cmd == "open" { 6 * 3600 } else { 120 };
+    let timeout = if ["export", "load_session", "open", "case_report"].contains(&cmd.as_str()) { 6 * 3600 } else { 120 };
     let r = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(timeout))).await.map_err(|e| e.to_string())?;
     match r {
         Ok(v) => Ok(v),
@@ -295,7 +298,10 @@ fn pick_file(app: AppHandle, kind: String, names: Option<Vec<String>>) -> Option
     let d = app.dialog().file();
     let d = match kind.as_str() {
         "image" => d
-            .add_filter(label(&names, 0, "Imagens de disco"), &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01"])
+            .add_filter(
+                label(&names, 0, "Imagens de disco"),
+                &["img", "dd", "raw", "bin", "iso", "001", "vhdx", "VHDX", "E01", "e01", "aff4", "AFF4"],
+            )
             .add_filter(label(&names, 1, "Todos os arquivos"), &["*"]),
         "video" => d
             .add_filter(label(&names, 0, "Vídeos"), &["mp4", "mov", "m4v", "3gp", "MP4", "MOV", "M4V", "3GP"])

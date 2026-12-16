@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod aff4;
 mod aligned;
 mod cache;
 pub mod container;

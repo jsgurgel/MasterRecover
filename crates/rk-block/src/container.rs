@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::aff4::Aff4Source;
 use crate::error::{OpenError, ReadError};
 use crate::file_source::FileSource;
 use crate::source::{BlockSource, SourceInfo, SourceKind};
@@ -15,21 +16,21 @@ use crate::source::{BlockSource, SourceInfo, SourceKind};
 /// Teto de entradas de tabela (BAT/EWF) mantidas na memória.
 const MAX_ENTRIES: u64 = 64 << 20;
 
-fn bad(msg: impl Into<String>) -> OpenError {
+pub(crate) fn bad(msg: impl Into<String>) -> OpenError {
     OpenError::UnsupportedFileType(msg.into())
 }
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
-fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?))
 }
 
-fn read_vec(f: &FileSource, off: u64, len: u64) -> Result<Vec<u8>, OpenError> {
+pub(crate) fn read_vec(f: &FileSource, off: u64, len: u64) -> Result<Vec<u8>, OpenError> {
     let n = usize::try_from(len).map_err(|_| bad("estrutura grande demais"))?;
     let mut v = vec![0u8; n];
     f.read_exact_at(off, &mut v).map_err(|e| bad(format!("leitura do contêiner: {e}")))?;
@@ -441,11 +442,12 @@ impl BlockSource for EwfSource {
 
 // ------------------------------------------------------------------ abertura
 
-/// Disco, imagem crua, VHDX ou E01, reconhecido pelo conteúdo (não pela extensão).
+/// Disco, imagem crua, VHDX, E01 ou AFF4, reconhecido pelo conteúdo (não pela extensão).
 pub enum AnySource {
     Raw(FileSource),
     Vhdx(Box<VhdxSource>),
     Ewf(Box<EwfSource>),
+    Aff4(Box<Aff4Source>),
 }
 
 impl AnySource {
@@ -459,6 +461,9 @@ impl AnySource {
                 }
                 if &sig == b"EVF\x09\x0d\x0a\xff\x00" {
                     return Ok(AnySource::Ewf(Box::new(EwfSource::open(f, path)?)));
+                }
+                if sig.starts_with(b"PK\x03\x04") && Aff4Source::probe(&f) {
+                    return Ok(AnySource::Aff4(Box::new(Aff4Source::open(f, path)?)));
                 }
             }
         }
@@ -478,6 +483,7 @@ impl AnySource {
             AnySource::Raw(f) => f,
             AnySource::Vhdx(v) => v.as_ref(),
             AnySource::Ewf(e) => e.as_ref(),
+            AnySource::Aff4(a) => a.as_ref(),
         }
     }
 }
